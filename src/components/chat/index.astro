@@ -1,0 +1,14 @@
+---
+import MessageList from "./MessageList.tsx";
+import InputMessage from "./input-message.astro";
+---
+
+<main
+  class="relative min-h-screen w-full flex flex-col items-center justify-end void-gradient px-6"
+>
+  <!-- Chat Content Area -->
+  <MessageList client:load />
+
+  <!-- Centerpiece Input -->
+  <InputMessage />
+</main>

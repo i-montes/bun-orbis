@@ -1,0 +1,65 @@
+import { useEffect, useRef } from "react";
+import { useStore } from "@nanostores/react";
+import { chatMessages, streamingChunks, streamingThinking } from "@/stores/chatStore";
+import MessageBubble from "./message";
+
+export default function MessageList() {
+  const messages = useStore(chatMessages);
+  const chunks = useStore(streamingChunks);
+  const thinkingChunks = useStore(streamingThinking);
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, chunks]);
+
+  return (
+    <div className="w-full max-w-3xl max-h-screen overflow-y-auto hide-scrollbar flex flex-col space-y-16 py-32 z-10">
+      {/* Orbis Ready Empty State Overlay */}
+      <div
+        className={`fixed top-[40vh]  left-1/2 -translate-x-1/2 flex flex-col items-center justify-center space-y-4 transition-all duration-700 ease-[cubic-bezier(0.23,1,0.32,1)] pointer-events-none z-0
+          ${
+            messages.length === 0
+              ? "opacity-50 blur-none scale-100"
+              : "opacity-0 blur-[4px] scale-[0.95] -translate-y-[120px]"
+          }`}
+      >
+        <span className="material-symbols-outlined text-4xl text-[#00F5D4]">
+          lens_blur
+        </span>
+        <p className="text-[#b9cac4] text-sm tracking-widest uppercase text-center">
+          Orbis Ready
+        </p>
+      </div>
+
+      {messages.map((msg) => {
+        let content = msg.content;
+        if (msg.status === "streaming" && chunks[msg.id]) {
+          content += chunks[msg.id];
+        }
+
+        // Razonamiento: en streaming se acumula en thinkingChunks; finalizado queda en msg.thinking
+        const thinking =
+          msg.status === "streaming"
+            ? thinkingChunks[msg.id]
+            : msg.thinking;
+
+        // Mapeamos los roles del store a los que soporta el componente UI
+        const role = msg.role === "user" ? "user" : "assistant";
+
+        return (
+          <MessageBubble
+            key={msg.id}
+            role={role}
+            content={content}
+            thinking={thinking}
+            isStreaming={msg.status === "streaming"}
+            evalTokens={msg.evalTokens}
+            promptTokens={msg.promptTokens}
+          />
+        );
+      })}
+      <div ref={bottomRef} className="h-4" />
+    </div>
+  );
+}

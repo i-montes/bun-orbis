@@ -1,0 +1,426 @@
+---
+const pathname = Astro.url.pathname;
+
+const navItems = [
+  {
+    id: "chat",
+    label: "Chat",
+    icon: "chat_bubble",
+    description: "Conversational AI interface",
+    href: "/",
+    accent: "#00F5D4",
+  },
+  {
+    id: "shell",
+    label: "Shell",
+    icon: "terminal",
+    description: "Integrated command shell",
+    href: "/shell",
+    accent: "#26fedc",
+  },
+  {
+    id: "systems",
+    label: "Systems",
+    icon: "hub",
+    description: "System monitoring & control",
+    href: "/systems",
+    accent: "#86c4b5",
+  },
+  {
+    id: "memory",
+    label: "Memory",
+    icon: "account_tree",
+    description: "Graph memory for LLM context",
+    href: "/memory",
+    accent: "#eac33f",
+  },
+  {
+    id: "agents",
+    label: "Agents",
+    icon: "smart_toy",
+    description: "Autonomous agent management",
+    href: "/agents",
+    accent: "#afefdf",
+  },
+  {
+    id: "settings",
+    label: "Settings",
+    icon: "settings",
+    description: "Orbis configuration",
+    href: "/settings",
+    accent: "#b9cac4",
+  },
+];
+
+// Determine which item is active.
+// Chat lives at "/", all others match their path prefix.
+function isActive(href: string): boolean {
+  if (href === "/") return pathname === "/" || pathname === "";
+  return pathname === href || pathname.startsWith(href + "/");
+}
+---
+
+<nav
+  class="fixed top-0 left-0 w-full z-50 flex justify-between items-center px-12 py-8 bg-transparent"
+>
+  <!-- Logo -->
+  <div class="flex items-center gap-4">
+    <span
+      class="text-lg font-bold tracking-tighter text-[#e5e2e1] font-headline"
+    >
+      Orbis
+    </span>
+    <div class="w-2 h-2 rounded-full bg-primary-fixed orb-glow"></div>
+  </div>
+
+  <!-- Right controls -->
+  <div class="flex items-center space-x-6">
+    <!-- Launcher button -->
+    <button
+      id="nav-launcher-btn"
+      aria-label="Open navigation menu"
+      aria-expanded="false"
+      aria-controls="nav-overlay"
+      class="relative flex items-center justify-center w-9 h-9 rounded-sm border border-[#3a4a46] bg-[#1c1b1b]/60 backdrop-blur-sm text-[#e5e2e1]/60 hover:text-[#00F5D4] hover:border-[#00F5D4]/40 hover:bg-[#00F5D4]/5 transition-all duration-200 cursor-pointer group"
+    >
+      <span
+        id="launcher-icon-open"
+        class="material-symbols-outlined text-[20px] transition-all duration-200"
+      >
+        grid_view
+      </span>
+      <span
+        id="launcher-icon-close"
+        class="material-symbols-outlined text-[20px] absolute opacity-0 scale-75 transition-all duration-200"
+      >
+        close
+      </span>
+    </button>
+  </div>
+</nav>
+
+<!-- Navigation Overlay -->
+<div
+  id="nav-overlay"
+  role="dialog"
+  aria-modal="true"
+  aria-label="Navigation menu"
+  class="fixed inset-0 z-40 flex flex-col pointer-events-none opacity-0"
+  style="transition: opacity 0.25s cubic-bezier(0.4,0,0.2,1);"
+>
+  <!-- Backdrop -->
+  <div
+    id="nav-backdrop"
+    class="absolute inset-0 bg-[#131313]/95 backdrop-blur-xl"
+  >
+  </div>
+
+  <!-- Panel content -->
+  <div
+    id="nav-panel"
+    class="relative flex flex-col h-full px-8 sm:px-16 pt-28 pb-12 overflow-y-auto"
+    style="transform: translateY(-12px); transition: transform 0.3s cubic-bezier(0.4,0,0.2,1);"
+  >
+    <!-- Header row -->
+    <div
+      class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10"
+    >
+      <div>
+        <p
+          class="text-[10px] tracking-[0.25em] uppercase text-[#00F5D4]/60 mb-1"
+        >
+          Navigation
+        </p>
+        <h2
+          class="text-2xl sm:text-3xl font-bold text-[#e5e2e1] tracking-tight"
+        >
+          Orbis Modules
+        </h2>
+      </div>
+    </div>
+
+    <!-- Grid view -->
+    <div id="items-grid" class="grid grid-cols-2 sm:grid-cols-3 gap-4 sm:gap-5">
+      {
+        navItems.map((item, i) => {
+          const active = isActive(item.href);
+          return (
+            <a
+              href={item.href}
+              id={`nav-item-${item.id}`}
+              aria-current={active ? "page" : undefined}
+              class={`nav-card group flex flex-col gap-3 p-5 sm:p-6 border rounded-sm transition-all duration-200 cursor-pointer no-underline ${
+                active
+                  ? "nav-card--active bg-[#1c1b1b]/70"
+                  : "border-[#3a4a46] bg-[#1c1b1b]/40 hover:bg-[#1c1b1b]/80 hover:border-[#3a4a46]/80"
+              }`}
+              style={`--accent: ${item.accent}; animation-delay: ${i * 50}ms; ${
+                active ? `border-color: ${item.accent}40;` : ""
+              }`}
+            >
+              <div class="flex items-start justify-between">
+                <div
+                  class="flex items-center justify-center w-10 h-10 rounded-sm border"
+                  style={`background: ${item.accent}${active ? "22" : "12"}; border-color: ${item.accent}${active ? "50" : "30"};`}
+                >
+                  <span
+                    class="material-symbols-outlined text-[22px]"
+                    style={`color: ${item.accent}; font-variation-settings: 'FILL' ${active ? 1 : 0}, 'wght' 300, 'GRAD' 0, 'opsz' 24;`}
+                  >
+                    {item.icon}
+                  </span>
+                </div>
+                {active ? (
+                  <span
+                    class="text-[9px] tracking-[0.18em] uppercase px-1.5 py-0.5 rounded-sm font-semibold"
+                    style={`color: ${item.accent}; background: ${item.accent}18; border: 1px solid ${item.accent}30;`}
+                  >
+                    current
+                  </span>
+                ) : (
+                  <span
+                    class="material-symbols-outlined text-[16px] opacity-0 group-hover:opacity-100 transition-all duration-200 translate-x-1 group-hover:translate-x-0"
+                    style={`color: ${item.accent};`}
+                  >
+                    arrow_outward
+                  </span>
+                )}
+              </div>
+              <div>
+                <p class="text-[#e5e2e1] font-semibold text-sm tracking-wide mb-1">
+                  {item.label}
+                </p>
+                <p class="text-[#b9cac4]/60 text-[11px] leading-relaxed">
+                  {item.description}
+                </p>
+              </div>
+              <div class="mt-auto pt-2 border-t border-[#3a4a46]/40 flex items-center gap-1.5">
+                <div
+                  class="w-1 h-1 rounded-full"
+                  style={`background: ${item.accent};`}
+                />
+                <span
+                  class="text-[10px] tracking-[0.15em] uppercase"
+                  style={`color: ${item.accent}90;`}
+                >
+                  {item.id}
+                </span>
+              </div>
+            </a>
+          );
+        })
+      }
+    </div>
+
+    <!-- List view (hidden by default) -->
+    <div id="items-list" class="hidden flex-col gap-2">
+      {
+        navItems.map((item, i) => {
+          const active = isActive(item.href);
+          return (
+            <a
+              href={item.href}
+              id={`nav-item-list-${item.id}`}
+              aria-current={active ? "page" : undefined}
+              class={`nav-list-item group flex items-center gap-5 px-5 py-4 border rounded-sm transition-all duration-200 cursor-pointer no-underline ${
+                active
+                  ? "nav-card--active bg-[#1c1b1b]/70"
+                  : "border-[#3a4a46] bg-[#1c1b1b]/40 hover:bg-[#1c1b1b]/80 hover:border-[#3a4a46]/80"
+              }`}
+              style={`--accent: ${item.accent}; animation-delay: ${i * 40}ms; ${
+                active ? `border-color: ${item.accent}40;` : ""
+              }`}
+            >
+              <div
+                class="shrink-0 flex items-center justify-center w-10 h-10 rounded-sm border"
+                style={`background: ${item.accent}${active ? "22" : "12"}; border-color: ${item.accent}${active ? "50" : "30"};`}
+              >
+                <span
+                  class="material-symbols-outlined text-[22px]"
+                  style={`color: ${item.accent}; font-variation-settings: 'FILL' ${active ? 1 : 0}, 'wght' 300, 'GRAD' 0, 'opsz' 24;`}
+                >
+                  {item.icon}
+                </span>
+              </div>
+              <div class="flex-1 min-w-0">
+                <p class="text-[#e5e2e1] font-semibold text-sm tracking-wide">
+                  {item.label}
+                </p>
+                <p class="text-[#b9cac4]/60 text-[11px] leading-relaxed truncate">
+                  {item.description}
+                </p>
+              </div>
+              <div class="flex items-center gap-3 shrink-0">
+                {active ? (
+                  <span
+                    class="text-[9px] tracking-[0.18em] uppercase px-1.5 py-0.5 rounded-sm font-semibold"
+                    style={`color: ${item.accent}; background: ${item.accent}18; border: 1px solid ${item.accent}30;`}
+                  >
+                    current
+                  </span>
+                ) : (
+                  <>
+                    <span
+                      class="text-[10px] tracking-[0.15em] uppercase hidden sm:inline"
+                      style={`color: ${item.accent}70;`}
+                    >
+                      {item.id}
+                    </span>
+                    <span
+                      class="material-symbols-outlined text-[16px] opacity-0 group-hover:opacity-100 transition-all duration-200"
+                      style={`color: ${item.accent};`}
+                    >
+                      chevron_right
+                    </span>
+                  </>
+                )}
+              </div>
+            </a>
+          );
+        })
+      }
+    </div>
+
+    <!-- Footer hint -->
+    <div class="mt-auto pt-10 flex items-center gap-3">
+      <kbd
+        class="px-2 py-0.5 rounded border border-[#3a4a46] text-[10px] font-mono text-[#b9cac4]/40"
+        >ESC</kbd
+      >
+      <span class="text-[#b9cac4]/30 text-[11px] tracking-wide">to close</span>
+    </div>
+  </div>
+</div>
+
+<style>
+  .nav-card,
+  .nav-list-item {
+    position: relative;
+    overflow: hidden;
+  }
+  .nav-card::before,
+  .nav-list-item::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      135deg,
+      var(--accent, #00f5d4) 0%,
+      transparent 60%
+    );
+    opacity: 0;
+    transition: opacity 0.25s ease;
+    pointer-events: none;
+    border-radius: inherit;
+  }
+  /* Active item: gradient stays subtly visible */
+  .nav-card--active::before,
+  .nav-list-item.nav-card--active::before {
+    opacity: 0.06;
+  }
+  .nav-card:hover::before,
+  .nav-list-item:hover::before {
+    opacity: 0.04;
+  }
+
+  .view-btn {
+    color: #b9cac4;
+  }
+  .view-btn.active {
+    background: #00F5D4/10;
+    color: #00f5d4;
+    background-color: rgba(0, 245, 212, 0.1);
+  }
+  .view-btn:hover:not(.active) {
+    color: #e5e2e1;
+    background-color: rgba(255, 255, 255, 0.04);
+  }
+
+  @keyframes nav-item-in {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  .nav-overlay-open .nav-card,
+  .nav-overlay-open .nav-list-item {
+    animation: nav-item-in 0.3s cubic-bezier(0.4, 0, 0.2, 1) both;
+  }
+</style>
+
+<script>
+  const launcherBtn = document.getElementById("nav-launcher-btn")!;
+  const overlay = document.getElementById("nav-overlay")!;
+  const panel = document.getElementById("nav-panel")!;
+  const iconOpen = document.getElementById("launcher-icon-open")!;
+  const iconClose = document.getElementById("launcher-icon-close")!;
+  const gridBtn = document.getElementById("view-grid-btn")!;
+  const listBtn = document.getElementById("view-list-btn")!;
+  const itemsGrid = document.getElementById("items-grid")!;
+  const itemsList = document.getElementById("items-list")!;
+
+  let isOpen = false;
+
+  function openMenu() {
+    isOpen = true;
+    overlay.classList.remove("pointer-events-none");
+    overlay.style.opacity = "1";
+    panel.style.transform = "translateY(0)";
+    overlay.classList.add("nav-overlay-open");
+    launcherBtn.setAttribute("aria-expanded", "true");
+    iconOpen.style.opacity = "0";
+    iconOpen.style.transform = "scale(0.75) rotate(90deg)";
+    iconClose.style.opacity = "1";
+    iconClose.style.transform = "scale(1) rotate(0deg)";
+    document.body.style.overflow = "hidden";
+  }
+
+  function closeMenu() {
+    isOpen = false;
+    overlay.classList.add("pointer-events-none");
+    overlay.style.opacity = "0";
+    panel.style.transform = "translateY(-12px)";
+    overlay.classList.remove("nav-overlay-open");
+    launcherBtn.setAttribute("aria-expanded", "false");
+    iconOpen.style.opacity = "1";
+    iconOpen.style.transform = "scale(1) rotate(0deg)";
+    iconClose.style.opacity = "0";
+    iconClose.style.transform = "scale(0.75) rotate(-90deg)";
+    document.body.style.overflow = "";
+  }
+
+  launcherBtn.addEventListener("click", () =>
+    isOpen ? closeMenu() : openMenu(),
+  );
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && isOpen) closeMenu();
+  });
+
+  // Close when clicking backdrop
+  document.getElementById("nav-backdrop")!.addEventListener("click", closeMenu);
+
+  // View toggle
+  function setView(view: "grid" | "list") {
+    if (view === "grid") {
+      itemsGrid.style.display = "";
+      itemsList.style.display = "none";
+      itemsList.classList.add("hidden");
+      gridBtn.classList.add("active");
+      listBtn.classList.remove("active");
+    } else {
+      itemsGrid.style.display = "none";
+      itemsList.style.display = "flex";
+      itemsList.classList.remove("hidden");
+      listBtn.classList.add("active");
+      gridBtn.classList.remove("active");
+    }
+  }
+
+  gridBtn.addEventListener("click", () => setView("grid"));
+  listBtn.addEventListener("click", () => setView("list"));
+</script>

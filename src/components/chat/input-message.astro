@@ -1,0 +1,269 @@
+---
+import { Textarea } from "@/components/ui/textarea";
+import { Button } from "@/components/ui/button";
+---
+
+<!-- Gradient fade so content behind scrolls under gracefully -->
+<div class="fixed bottom-0 left-0 w-full z-50 pointer-events-none">
+  <div
+    id="bottom-gradient"
+    class="w-full h-40 bg-linear-to-t from-surface via-surface/80 to-transparent transition-opacity duration-700 opacity-0"
+  >
+  </div>
+</div>
+
+<!-- Input bar -->
+<div
+  id="input-wrapper"
+  class="fixed left-0 w-full z-50 flex justify-center px-6 pt-6 transition-all duration-700 ease-[cubic-bezier(0.23,1,0.32,1)] bottom-[50vh] translate-y-1/2"
+>
+  <div
+    class="w-full max-w-3xl rounded-xl
+           bg-surface-container/60 backdrop-blur-2xl
+           border border-outline-variant/10
+           shadow-[0_8px_48px_rgba(0,0,0,0.5)]
+           group transition-all duration-300
+           focus-within:border-outline-variant/30
+           focus-within:shadow-[0_8px_64px_rgba(0,223,193,0.06)]"
+  >
+    <!-- Inner row: left icon · textarea · right icons -->
+    <div class="flex items-end gap-3 px-5 py-4">
+      <!-- Left: attach / context icon -->
+      <Button
+        className="shrink-0 mb-0.5 text-on-surface-variant/30
+               hover:text-primary-fixed transition-colors duration-200"
+        title="Attach context"
+        type="button"
+      >
+        <span class="material-symbols-outlined text-[20px]">add_circle</span>
+      </Button>
+
+      <!-- Textarea grows with content -->
+      <Textarea
+        id="orbis-input"
+        rows={1}
+        autoFocus
+        placeholder="Awaiting command…"
+        className="flex-1 resize-none bg-transparent border-none outline-none ring-0
+               text-sm font-light tracking-tight leading-relaxed
+               text-on-surface placeholder:text-on-surface-variant/25
+               min-h-[28px] max-h-40 py-0.5
+               scrollbar-none overflow-hidden
+               focus:outline-none focus-visible:ring-0 focus-visible:ring-offset-0"
+        aria-label="Chat input"
+      />
+
+      <!-- Right: mic + send -->
+      <div class="shrink-0 flex items-center gap-2 mb-0.5">
+        <Button
+          className="text-on-surface-variant/30
+                 hover:text-on-surface-variant/70 transition-colors duration-200"
+          title="Voice input"
+          type="button"
+        >
+          <span class="material-symbols-outlined text-[20px]">mic_none</span>
+        </Button>
+
+        <!-- Send button — glows on focus-within -->
+        <Button
+          id="orbis-send"
+          className="flex items-center justify-center w-8 h-8 rounded-lg
+                 bg-surface-container-high
+                 text-on-surface-variant/40
+                 group-focus-within:bg-primary-fixed/10
+                 group-focus-within:text-primary-fixed
+                 hover:bg-primary-fixed/20 hover:text-primary-fixed
+                 transition-all duration-200"
+          title="Send"
+          type="button"
+        >
+          <span class="material-symbols-outlined text-[18px]">arrow_upward</span
+          >
+        </Button>
+      </div>
+    </div>
+
+    <!-- Bottom accent line that animates on focus -->
+    <div
+      class="h-px mx-5 mb-1 bg-outline-variant/0
+             group-focus-within:bg-linear-to-r
+             group-focus-within:from-transparent
+             group-focus-within:via-primary-fixed/40
+             group-focus-within:to-transparent
+             transition-all duration-500"
+    >
+    </div>
+  </div>
+
+  <!-- Hint row -->
+  <p
+    class="absolute bottom-3 left-1/2 -translate-x-1/2
+           text-[10px] uppercase tracking-widest text-on-surface-variant/20
+           opacity-0 group-focus-within:opacity-100 transition-opacity duration-300"
+  >
+  </p>
+</div>
+
+<script>
+  import {
+    addMessage,
+    chatMessages,
+    appendStreamChunk,
+    appendThinkingChunk,
+    finalizeStream,
+    updateMessage,
+  } from "@/stores/chatStore";
+
+  const inputWrapper = document.getElementById("input-wrapper");
+  const bottomGradient = document.getElementById("bottom-gradient");
+
+  // React to chat messages to animate input position
+  chatMessages.subscribe((messages) => {
+    if (!inputWrapper) return;
+    if (messages.length === 0) {
+      inputWrapper.classList.add("bottom-[50vh]", "translate-y-1/2");
+      inputWrapper.classList.remove("bottom-0", "pb-16");
+      if (bottomGradient) {
+        bottomGradient.classList.add("opacity-0");
+        bottomGradient.classList.remove("opacity-100");
+      }
+    } else {
+      inputWrapper.classList.remove("bottom-[50vh]", "translate-y-1/2");
+      inputWrapper.classList.add("bottom-0", "pb-16");
+      if (bottomGradient) {
+        bottomGradient.classList.remove("opacity-0");
+        bottomGradient.classList.add("opacity-100");
+      }
+    }
+  });
+
+  // Auto-grow textarea
+  const ta = document.getElementById("orbis-input") as HTMLTextAreaElement;
+  const sendBtn = document.getElementById("orbis-send");
+
+  async function send() {
+    if (!ta) return;
+    const text = ta.value.trim();
+    if (!text) return;
+
+    ta.value = "";
+    ta.style.height = "auto";
+
+    // 1. Agregar mensaje del usuario
+    addMessage({ role: "user", content: text, status: "done" });
+
+    // 2. Capturar historial (incluye el mensaje recién agregado, excluye el placeholder)
+    const messages = chatMessages.get().map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
+
+    // 3. Crear burbuja del asistente en modo streaming
+    const assistantMsg = addMessage({
+      role: "orchestrator",
+      content: "",
+      status: "streaming",
+    });
+
+    try {
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages, stream: true, think: true }),
+      });
+
+      if (!response.ok) {
+        const err = await response
+          .json()
+          .catch(() => ({ error: `HTTP ${response.status}` }));
+        throw new Error(err.error ?? "Request failed");
+      }
+
+      if (!response.body) throw new Error("No response body");
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let finalized = false;
+      let doneTokens: { evalTokens?: number; promptTokens?: number } = {};
+
+      // 4. Leer y parsear el stream SSE
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? ""; // retener línea incompleta
+
+        for (const line of lines) {
+          if (!line.startsWith("data: ")) continue;
+          const data = line.slice(6).trim();
+
+          if (data === "[DONE]") {
+            if (!finalized) {
+              finalizeStream(assistantMsg.id, doneTokens);
+              finalized = true;
+            }
+            return;
+          }
+
+          try {
+            const event = JSON.parse(data);
+            if (event.type === "content") {
+              appendStreamChunk(assistantMsg.id, event.delta ?? "");
+            } else if (event.type === "thinking") {
+              appendThinkingChunk(assistantMsg.id, event.delta ?? "");
+            } else if (event.type === "done" && !finalized) {
+              doneTokens = {
+                evalTokens: event.evalTokens,
+                promptTokens: event.promptTokens,
+              };
+              finalizeStream(assistantMsg.id, doneTokens);
+              finalized = true;
+            } else if (event.type === "error") {
+              updateMessage(assistantMsg.id, {
+                status: "error",
+                content: event.message ?? "Error del servidor",
+              });
+              return;
+            }
+          } catch {
+            // JSON inválido, ignorar línea
+          }
+        }
+      }
+
+      if (!finalized) {
+        finalizeStream(assistantMsg.id, doneTokens);
+      }
+    } catch (err) {
+      updateMessage(assistantMsg.id, {
+        status: "error",
+        content:
+          err instanceof Error ? err.message : "Error de conexión con Orbis",
+      });
+    }
+  }
+
+  if (ta) {
+    ta.addEventListener("input", () => {
+      ta.style.height = "auto";
+      ta.style.height = ta.scrollHeight + "px";
+    });
+    // Submit on Enter (Shift+Enter = newline)
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        send();
+      }
+    });
+  }
+
+  if (sendBtn) {
+    sendBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      send();
+    });
+  }
+</script>
