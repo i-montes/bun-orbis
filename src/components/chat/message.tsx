@@ -108,7 +108,7 @@ export default function Message({
                     bg-surface-container-lowest/80 border-l-2 border-tertiary-fixed-dim/30
                     text-[13px] font-light leading-relaxed
                     text-on-surface-variant/60 font-mono
-                    whitespace-pre-wrap break-words
+                    whitespace-pre-wrap wrap-break-word
                   "
                 >
                   {thinking}

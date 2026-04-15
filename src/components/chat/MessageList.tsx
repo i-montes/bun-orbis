@@ -21,13 +21,13 @@ export default function MessageList() {
           ${
             messages.length === 0
               ? "opacity-50 blur-none scale-100"
-              : "opacity-0 blur-[4px] scale-[0.95] -translate-y-[120px]"
+              : "opacity-0 blur-xs scale-[0.95] -translate-y-[120px]"
           }`}
       >
         <span className="material-symbols-outlined text-4xl text-[#00F5D4]">
           lens_blur
         </span>
-        <p className="text-[#b9cac4] text-sm tracking-widest uppercase text-center">
+        <p className="text-on-surface-variant text-sm tracking-widest uppercase text-center">
           Orbis Ready
         </p>
       </div>
