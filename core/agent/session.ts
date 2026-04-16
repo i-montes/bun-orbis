@@ -163,28 +163,59 @@ export class AgentSession {
       // 5. Loop ReAct
       emit({ type: 'status', phase: 'generating', label: 'Generando respuesta' })
       let iterations = 0
+      let emptyRetries = 0
+      let hasSuccessfulAction = false
 
       while (iterations++ < maxIter) {
         let { toolCalls, content, model, durationMs, evalTokens, promptTokens } =
           await this.streamIteration(messages, toolsToUse, config, emit)
 
-        if (!toolCalls || toolCalls.length === 0) {
-          if (!content.trim()) {
-            if (iterations === 1) {
-              // Si es la primera iteración, el modelo no hizo nada (probablemente no soporte tools)
-              logger.warn(`Sesión ${this.id}: el modelo no generó contenido ni tool_calls. `)
+        const hasContent = content.trim().length > 0
+        const hasTools = toolCalls && toolCalls.length > 0
+
+        if (hasContent || hasTools) {
+          hasSuccessfulAction = true
+          emptyRetries = 0 // reinicia los reintentos si hubo éxito
+        }
+
+        if (!hasTools) {
+          if (!hasContent) {
+            if (emptyRetries < 2) {
+              emptyRetries++
+              logger.warn(`Sesión ${this.id}: el modelo no generó contenido ni tool_calls (reintento ${emptyRetries}).`)
+              messages.push({
+                role: 'user',
+                content: '[Sistema]: Tu última respuesta no contuvo texto ni llamadas a herramientas válidas. Es probable que hayas intentado generar un JSON mal formado para una herramienta. Por favor, revisa tus herramientas y vuelve a intentarlo. ',
+              })
+              continue
+            }
+
+            if (!hasSuccessfulAction) {
+              // Si nunca generó nada válido a pesar de los reintentos
+              logger.warn(`Sesión ${this.id}: el modelo falló múltiples veces en generar salida válida.`)
               emit({
                 type: 'error',
-                message: 'El modelo no generó respuesta. Si intentabas usar una herramienta, ' +
-                  'el modelo activo puede no soportar function calling.',
+                message: 'Error: El modelo no logró generar una respuesta válida (posible JSON mal formado). Si intentabas usar una herramienta (como ask_user), el modelo puede no soportarla correctamente o requiere un prompteo distinto.',
               })
               break
             } else {
-               // Si es > 1, el modelo ejecutó herramientas en la iteración anterior y 
-               // ahora no quiso decir nada extra. Solo cerramos gracefully.
+               // Si es > 1 y ya habíamos hecho cosas útiles, el modelo simplemente decidió callar. Solo cerramos gracefully.
                content = "He completado la tarea en base a mis herramientas pero no generé texto adicional."
             }
+          } else {
+            // Tiene contenido, no tiene tools
+            const isDone = content.includes('<DONE>') || /tarea\s*completada/i.test(content) || /\bdone\b/i.test(content)
+            if (!isDone) {
+               logger.info(`Sesión ${this.id}: el modelo generó texto sin tools ni estado DONE. Forzando continuación.`);
+               messages.push({ role: 'assistant', content });
+               messages.push({ 
+                 role: 'user', 
+                 content: '[Sistema]: Has dado una respuesta de texto, pero no has marcado la tarea como terminada. Eres un agente autónomo y debes persistir hasta resolver el problema iterativamente. Si un comando falló o hizo timeout (generalmente porque requería interacción humana), busca otra forma de ejecutarlo en modo no-interactivo (ej. flags -y) o propón una alternativa. NO esperes que el usuario ejecute comandos por ti ni respondas solo con el comando en texto. Sigue invocando las herramientas necesarias para avanzar. \n\nSi ya finalizaste definitivamente la tarea, incluye explícitamente la palabra "DONE" o "TAREA COMPLETADA" en tu respuesta para finalizar la ejecución.'
+               });
+               continue;
+            }
           }
+
           // Respuesta final — guardar en historial, persistir y cerrar
           emit({ type: 'done', model, durationMs, evalTokens, promptTokens })
           this.history.push({ role: 'user',      content: userMessage })
@@ -230,36 +261,47 @@ export class AgentSession {
 
           // ── Intercepción de ask_user ─────────────────────────────────────
           if (name === 'ask_user') {
+            logger.info(`[ask_user] Interceptando invocación. raw input: ${JSON.stringify(input)}`)
             const context   = input.context ? String(input.context) : undefined
             const rawItems  = Array.isArray(input.questions) ? input.questions : []
+
+            logger.info(`[ask_user] rawItems extraidos (es array: ${Array.isArray(input.questions)}): ${JSON.stringify(rawItems)}`)
 
             // El modelo puede enviar las preguntas como objetos o como JSON strings
             const questions: AskQuestion[] = rawItems.map((item: unknown, i: number) => {
               try {
                 const q = typeof item === 'string' ? JSON.parse(item) : item as Record<string, unknown>
+                logger.info(`[ask_user] Parseando item ${i}: ${JSON.stringify(q)}`)
                 return {
                   id:       String(q.id       ?? `q${i + 1}`),
                   text:     String(q.text      ?? q.question ?? ''),
                   options:  Array.isArray(q.options) ? q.options.map(String) : [],
                   multiple: Boolean(q.multiple ?? false),
                 }
-              } catch {
+              } catch (e: any) {
+                logger.error(`[ask_user] Error parseando item ${i}: ${e.message}`, { item })
                 return { id: `q${i + 1}`, text: String(item), options: [], multiple: false }
               }
             }).filter((q: AskQuestion) => q.text)
 
+            logger.info(`[ask_user] Preguntas procesadas finales: ${JSON.stringify(questions)}`)
+
             if (questions.length === 0) {
+              logger.warn(`[ask_user] Validación fallida, arreglo questions vacío.`)
               emit({ type: 'tool_result', name, ok: false, error: 'No se proporcionaron preguntas válidas.' })
               messages.push({ role: 'tool', content: 'Error: no se proporcionaron preguntas válidas.' })
               continue
             }
 
             emit({ type: 'questions', context, questions })
+            logger.info(`[ask_user] Evento 'questions' emitido. Esperando respuestas (sessionId: ${this.id})`)
 
             let answers: Record<string, string[]>
             try {
               answers = await waitForAnswers(this.id)
+              logger.info(`[ask_user] Respuestas recibidas de waitForAnswers: ${JSON.stringify(answers)}`)
             } catch (err: any) {
+              logger.error(`[ask_user] Error de waitForAnswers: ${err.message}`)
               emit({ type: 'tool_result', name, ok: false, error: err.message })
               messages.push({ role: 'tool', content: `Error: ${err.message}` })
               continue

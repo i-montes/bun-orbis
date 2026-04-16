@@ -109,7 +109,7 @@ export function toggleSessionsSearch() {
 export async function loadSessions(): Promise<void> {
   sessionsLoading.set(true)
   try {
-    const res = await fetch('http://localhost:3000/api/sessions')
+    const res = await fetch('/api/sessions')
     if (!res.ok) return
     const data = await res.json() as ChatSessionPreview[]
     sessions.set(data)
@@ -121,7 +121,7 @@ export async function loadSessions(): Promise<void> {
 }
 
 export async function deleteSession(id: string): Promise<void> {
-  await fetch(`http://localhost:3000/api/sessions/${id}`, { method: 'DELETE' }).catch(() => {})
+  await fetch(`/api/sessions/${id}`, { method: 'DELETE' }).catch(() => {})
   sessions.set(sessions.get().filter(s => s.id !== id))
   if (currentSessionId.get() === id) currentSessionId.set(null)
 }
@@ -295,7 +295,7 @@ export async function submitAnswers(
   answers: Record<string, string[]>,
 ): Promise<boolean> {
   try {
-    const res = await fetch(`http://localhost:3000/api/sessions/${sessionId}/answers`, {
+    const res = await fetch(`/api/sessions/${sessionId}/answers`, {
       method:  'POST',
       headers: { 'Content-Type': 'application/json' },
       body:    JSON.stringify({ answers }),
