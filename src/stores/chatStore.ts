@@ -40,6 +40,7 @@ export interface Message {
   durationMs?:   number          // duración total del turno
   model?:        string          // modelo usado
   memoryCount?:  number          // nodos de memoria consultados
+  routingTools?: string[]        // herramientas armadas por el router
   toolCalls?:    ToolCallEntry[] // herramientas invocadas en este turno
   steps?:        AgentStep[]
   attachments?:  Attachment[]
@@ -57,26 +58,85 @@ export interface Attachment {
 export const chatMessages    = atom<Message[]>([])
 export const currentSessionId = atom<string | null>(null)
 
-export const streamingChunks   = map<Record<string, string>>({})
-export const streamingThinking = map<Record<string, string>>({})
+// --- Model / context window ---
+export const currentModel        = atom<string | null>(null)
+export const modelContextLength  = atom<number | null>(null)   // max tokens del modelo
+export const lastPromptTokens    = atom<number>(0)             // tokens del último turno
+
+export const streamingChunks    = map<Record<string, string>>({})
+export const streamingThinking  = map<Record<string, string>>({})
 export const streamingToolCalls = map<Record<string, ToolCallEntry[]>>({})
 export const streamingMemory    = map<Record<string, number>>({})
+export const streamingRouting   = map<Record<string, string[]>>({})
 
 // --- Session Launcher UI ---
 export interface ChatSessionPreview {
   id: string;
-  title: string;
-  createdAt: string;
+  name: string | null;
+  createdAt: number;
+  lastActiveAt: number | null;
   messageCount: number;
 }
 export const isSessionsSearchOpen = atom<boolean>(false)
-export const mockSessions = atom<ChatSessionPreview[]>([
-  { id: 'sess-123', title: 'Análisis de Código y Refactorización del Router', createdAt: 'Hace 2 ho.', messageCount: 14 },
-  { id: 'sess-456', title: 'Investigación sobre Quantum Computing', createdAt: 'Ayer', messageCount: 7 },
-  { id: 'sess-789', title: 'Discusión: Patrones de Diseño UI Minimalistas', createdAt: 'Hace 3 días', messageCount: 22 }
-])
+export const sessions = atom<ChatSessionPreview[]>([])
+export const sessionsLoading = atom<boolean>(false)
+
 export function toggleSessionsSearch() {
   isSessionsSearchOpen.set(!isSessionsSearchOpen.get())
+}
+
+export async function loadSessions(): Promise<void> {
+  sessionsLoading.set(true)
+  try {
+    const res = await fetch('http://localhost:3000/api/sessions')
+    if (!res.ok) return
+    const data = await res.json() as ChatSessionPreview[]
+    sessions.set(data)
+  } catch {
+    // servidor no disponible — ignorar
+  } finally {
+    sessionsLoading.set(false)
+  }
+}
+
+export async function deleteSession(id: string): Promise<void> {
+  await fetch(`http://localhost:3000/api/sessions/${id}`, { method: 'DELETE' }).catch(() => {})
+  sessions.set(sessions.get().filter(s => s.id !== id))
+  if (currentSessionId.get() === id) currentSessionId.set(null)
+}
+
+interface SessionMessageRow {
+  id: string
+  sessionId: string
+  role: string
+  content: string
+  toolCalls: unknown[] | null
+  createdAt: number
+}
+
+export async function loadSessionMessages(id: string): Promise<void> {
+  try {
+    const res = await fetch(`/api/sessions/${id}/messages`)
+    if (!res.ok) return
+    const rows = await res.json() as SessionMessageRow[]
+
+    // Filtrar mensajes system/tool (internos del agente) y mapear al tipo Message
+    const messages: Message[] = rows
+      .filter(r => r.role === 'user' || r.role === 'assistant')
+      .map(r => ({
+        id:        r.id,
+        role:      r.role === 'assistant' ? 'orchestrator' : 'user' as MessageRole,
+        content:   r.content,
+        status:    'done' as MessageStatus,
+        timestamp: r.createdAt,
+      }))
+
+    chatMessages.set(messages)
+    currentSessionId.set(id)
+    localStorage.setItem('orbis_session_id', id)
+  } catch {
+    // ignorar si el servidor no responde
+  }
 }
 
 // --- Acciones ---
@@ -109,6 +169,10 @@ export function setStreamingMemory(messageId: string, count: number) {
   streamingMemory.setKey(messageId, count)
 }
 
+export function setStreamingRouting(messageId: string, tools: string[]) {
+  streamingRouting.setKey(messageId, tools)
+}
+
 export function appendToolCall(messageId: string, call: Omit<ToolCallEntry, 'result'>) {
   const current = streamingToolCalls.get()[messageId] ?? []
   streamingToolCalls.setKey(messageId, [...current, call])
@@ -139,10 +203,11 @@ export function finalizeStream(
     model?:        string
   },
 ) {
-  const full       = streamingChunks.get()[messageId]    ?? ''
-  const thinking   = streamingThinking.get()[messageId]
-  const toolCalls  = streamingToolCalls.get()[messageId]
-  const memoryCount = streamingMemory.get()[messageId]
+  const full         = streamingChunks.get()[messageId]    ?? ''
+  const thinking     = streamingThinking.get()[messageId]
+  const toolCalls    = streamingToolCalls.get()[messageId]
+  const memoryCount  = streamingMemory.get()[messageId]
+  const routingTools = streamingRouting.get()[messageId]
 
   updateMessage(messageId, {
     content: full,
@@ -150,6 +215,7 @@ export function finalizeStream(
     ...(thinking                          ? { thinking }              : {}),
     ...(toolCalls?.length                 ? { toolCalls }             : {}),
     ...(memoryCount !== undefined         ? { memoryCount }           : {}),
+    ...(routingTools                      ? { routingTools }          : {}),
     ...(meta?.evalTokens   !== undefined  ? { evalTokens:   meta.evalTokens }   : {}),
     ...(meta?.promptTokens !== undefined  ? { promptTokens: meta.promptTokens } : {}),
     ...(meta?.durationMs   !== undefined  ? { durationMs:   meta.durationMs }   : {}),
@@ -166,6 +232,7 @@ export function finalizeStream(
   del(streamingThinking)
   del(streamingToolCalls)
   del(streamingMemory)
+  del(streamingRouting)
 }
 
 export function toggleStep(messageId: string, stepId: string) {
@@ -184,4 +251,5 @@ export function clearChat() {
   streamingThinking.set({})
   streamingToolCalls.set({})
   streamingMemory.set({})
+  streamingRouting.set({})
 }

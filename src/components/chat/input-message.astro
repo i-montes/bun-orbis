@@ -1,6 +1,7 @@
 ---
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
+import ContextBar from "@/components/chat/ContextBar";
 ---
 
 <!-- Gradient fade so content behind scrolls under gracefully -->
@@ -17,8 +18,11 @@ import { Button } from "@/components/ui/button";
   id="input-wrapper"
   class="fixed left-0 w-full z-50 flex justify-center px-6 pt-6 transition-all duration-700 ease-[cubic-bezier(0.23,1,0.32,1)] bottom-[50vh] translate-y-1/2"
 >
+  <div class="w-full max-w-3xl">
+    <ContextBar client:load />
+
   <div
-    class="w-full max-w-3xl rounded-xl
+    class="w-full rounded-xl
            bg-surface-container/60 backdrop-blur-2xl
            border border-outline-variant/10
            shadow-[0_8px_48px_rgba(0,0,0,0.5)]
@@ -64,22 +68,35 @@ import { Button } from "@/components/ui/button";
           <span class="material-symbols-outlined text-[20px]">mic_none</span>
         </Button>
 
-        <!-- Send button — glows on focus-within -->
-        <Button
+        <!-- Send button -->
+        <button
           id="orbis-send"
-          className="flex items-center justify-center w-8 h-8 rounded-lg
+          type="button"
+          title="Enviar"
+          class="flex items-center justify-center w-8 h-8 rounded-lg
                  bg-surface-container-high
                  text-on-surface-variant/40
                  group-focus-within:bg-primary-fixed/10
                  group-focus-within:text-primary-fixed
                  hover:bg-primary-fixed/20 hover:text-primary-fixed
                  transition-all duration-200"
-          title="Send"
-          type="button"
         >
-          <span class="material-symbols-outlined text-[18px]">arrow_upward</span
-          >
-        </Button>
+          <span class="material-symbols-outlined text-[18px]">arrow_upward</span>
+        </button>
+
+        <!-- Stop button — oculto por defecto, solo visible durante streaming -->
+        <button
+          id="orbis-stop"
+          type="button"
+          title="Detener"
+          style="display:none"
+          class="flex items-center justify-center w-8 h-8 rounded-lg
+                 bg-red-500/10 text-red-400
+                 hover:bg-red-500/20 hover:text-red-300
+                 transition-all duration-200"
+        >
+          <span class="material-symbols-outlined text-[18px]">stop_circle</span>
+        </button>
       </div>
     </div>
 
@@ -93,6 +110,7 @@ import { Button } from "@/components/ui/button";
              transition-all duration-500"
     >
     </div>
+  </div>
   </div>
 
   <!-- Hint row -->
@@ -113,10 +131,13 @@ import { Button } from "@/components/ui/button";
     appendStreamChunk,
     appendThinkingChunk,
     setStreamingMemory,
+    setStreamingRouting,
     appendToolCall,
     updateToolResult,
     finalizeStream,
     updateMessage,
+    currentModel,
+    lastPromptTokens,
   } from "@/stores/chatStore";
 
   const inputWrapper   = document.getElementById("input-wrapper");
@@ -144,6 +165,21 @@ import { Button } from "@/components/ui/button";
 
   const ta      = document.getElementById("orbis-input") as HTMLTextAreaElement;
   const sendBtn = document.getElementById("orbis-send");
+  const stopBtn = document.getElementById("orbis-stop");
+
+  let isStreaming = false;
+  let abortCtrl: AbortController | null = null;
+
+  function setStreaming(active: boolean) {
+    isStreaming = active;
+    if (sendBtn) (sendBtn as HTMLElement).style.display = active ? 'none' : '';
+    if (stopBtn) (stopBtn as HTMLElement).style.display = active ? 'flex' : 'none';
+  }
+
+  function stop() {
+    abortCtrl?.abort();
+    abortCtrl = null;
+  }
 
   async function send() {
     if (!ta) return;
@@ -169,12 +205,18 @@ import { Button } from "@/components/ui/button";
       status:  "streaming",
     });
 
+    setStreaming(true);
+    abortCtrl = new AbortController();
+
     try {
-      const sessionId = currentSessionId.get();
+      const sessionId = currentSessionId.get()
+        ?? localStorage.getItem('orbis_session_id')
+        ?? undefined;
 
       const response = await fetch("/api/chat", {
         method:  "POST",
         headers: { "Content-Type": "application/json" },
+        signal:  abortCtrl.signal,
         body: JSON.stringify({
           messages,
           think: true,
@@ -189,7 +231,10 @@ import { Button } from "@/components/ui/button";
 
       // Guardar sessionId de la respuesta para el próximo turno
       const newSessionId = response.headers.get("X-Session-Id");
-      if (newSessionId) setSessionId(newSessionId);
+      if (newSessionId) {
+        setSessionId(newSessionId);
+        localStorage.setItem('orbis_session_id', newSessionId);
+      }
 
       if (!response.body) throw new Error("No response body");
 
@@ -231,6 +276,10 @@ import { Button } from "@/components/ui/button";
                 setStreamingMemory(assistantMsg.id, event.count ?? 0);
                 break;
 
+              case "routing":
+                setStreamingRouting(assistantMsg.id, event.tools ?? []);
+                break;
+
               case "thinking":
                 appendThinkingChunk(assistantMsg.id, event.delta ?? "");
                 break;
@@ -264,6 +313,8 @@ import { Button } from "@/components/ui/button";
                   };
                   finalizeStream(assistantMsg.id, doneMeta);
                   finalized = true;
+                  if (event.model)        currentModel.set(event.model);
+                  if (event.promptTokens) lastPromptTokens.set(event.promptTokens);
                 }
                 break;
 
@@ -282,10 +333,18 @@ import { Button } from "@/components/ui/button";
 
       if (!finalized) finalizeStream(assistantMsg.id, doneMeta);
     } catch (err) {
-      updateMessage(assistantMsg.id, {
-        status:  "error",
-        content: err instanceof Error ? err.message : "Error de conexión con Orbis",
-      });
+      if (err instanceof DOMException && err.name === "AbortError") {
+        // Stop solicitado por el usuario — finalizar lo que se recibió hasta ahora
+        if (!finalized) finalizeStream(assistantMsg.id, doneMeta);
+      } else {
+        updateMessage(assistantMsg.id, {
+          status:  "error",
+          content: err instanceof Error ? err.message : "Error de conexión con Orbis",
+        });
+      }
+    } finally {
+      setStreaming(false);
+      abortCtrl = null;
     }
   }
 
@@ -297,15 +356,11 @@ import { Button } from "@/components/ui/button";
     ta.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
-        send();
+        if (!isStreaming) send();
       }
     });
   }
 
-  if (sendBtn) {
-    sendBtn.addEventListener("click", (e) => {
-      e.preventDefault();
-      send();
-    });
-  }
+  sendBtn?.addEventListener("click", (e) => { e.preventDefault(); send(); });
+  stopBtn?.addEventListener("click", (e) => { e.preventDefault(); stop(); });
 </script>

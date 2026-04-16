@@ -1,5 +1,6 @@
 import { createLogger } from '@orbis/shared'
 import { AgentSession, DEFAULT_INACTIVITY } from './session'
+import { memor } from '../tools/index'
 import type { AgentSessionConfig } from './types'
 
 const logger = createLogger('agent:manager')
@@ -51,7 +52,12 @@ class AgentManager {
   getOrCreate(id: string): AgentSession {
     let session = this.sessions.get(id)
     if (!session) {
-      session = new AgentSession(id)
+      const row = memor.getSession(id)
+      const isNew = !row
+      session = new AgentSession(id, isNew)
+      if (row) {
+        session.loadHistory()
+      }
       this.sessions.set(id, session)
     }
     return session
@@ -63,6 +69,7 @@ class AgentManager {
 
   delete(id: string): void {
     this.sessions.delete(id)
+    try { memor.deleteSession(id) } catch { /* ignorar si no existe */ }
     logger.info(`Sesión eliminada: ${id}`)
   }
 

@@ -1,9 +1,13 @@
 import React, { useEffect } from "react";
 import { useStore } from "@nanostores/react";
-import { 
-  isSessionsSearchOpen, 
-  mockSessions, 
-  toggleSessionsSearch 
+import {
+  isSessionsSearchOpen,
+  sessions,
+  sessionsLoading,
+  loadSessions,
+  deleteSession,
+  loadSessionMessages,
+  toggleSessionsSearch
 } from "@/stores/chatStore";
 import type { ChatSessionPreview } from "@/stores/chatStore";
 import { CommandDialog } from "@/components/ui/command";
@@ -12,7 +16,8 @@ import { History, MessageSquare, Clock, Search } from "lucide-react";
 
 export default function SessionLauncher() {
   const open = useStore(isSessionsSearchOpen);
-  const sessions = useStore(mockSessions);
+  const sessionList = useStore(sessions);
+  const loading = useStore(sessionsLoading);
 
   // Atajo de teclado global Cmd+K
   useEffect(() => {
@@ -26,6 +31,11 @@ export default function SessionLauncher() {
     document.addEventListener("keydown", down);
     return () => document.removeEventListener("keydown", down);
   }, []);
+
+  // Cargar sesiones al abrir el panel
+  useEffect(() => {
+    if (open) loadSessions();
+  }, [open]);
 
   return (
     <>
@@ -60,31 +70,31 @@ export default function SessionLauncher() {
         
         <CommandPrimitive.List className="max-h-[60vh] overflow-y-auto px-3 py-4 scrollbar-none outline-none">
           <CommandPrimitive.Empty className="py-16 text-center text-sm text-on-surface-variant/30 tracking-wide font-light">
-            No se encontraron sesiones previas.
+            {loading ? "Cargando sesiones..." : "No se encontraron sesiones previas."}
           </CommandPrimitive.Empty>
-          
+
           <CommandPrimitive.Group heading={<div className="px-3 pb-3 text-[10px] tracking-[0.2em] uppercase text-on-surface-variant/30 font-semibold mb-1">Sesiones Recientes</div>}>
-            {sessions.map((session: ChatSessionPreview) => (
-              <CommandPrimitive.Item 
-                key={session.id} 
+            {sessionList.map((session: ChatSessionPreview) => (
+              <CommandPrimitive.Item
+                key={session.id}
                 className="flex items-start justify-between gap-4 p-4 my-1.5 rounded-lg cursor-pointer outline-none border border-transparent
-                           data-[selected=true]:bg-primary-fixed/5 
+                           data-[selected=true]:bg-primary-fixed/5
                            data-[selected=true]:border-primary-fixed/20
                            transition-all duration-200 group"
                 onSelect={() => {
-                  console.log("Cargar sesión", session.id);
+                  loadSessionMessages(session.id);
                   isSessionsSearchOpen.set(false);
                 }}
               >
                 {/* Info Text */}
                 <div className="flex flex-col flex-1 min-w-0">
                   <span className="text-[14.5px] font-medium text-on-surface/90 truncate tracking-tight transition-colors group-data-[selected=true]:text-primary-fixed">
-                    {session.title}
+                    {session.name ?? "Nueva conversación"}
                   </span>
                   <div className="flex items-center gap-4 mt-2 text-[10px] uppercase tracking-wider text-on-surface-variant/30">
                     <span className="flex items-center gap-1.5">
                       <Clock className="w-3 h-3" />
-                      {session.createdAt}
+                      {new Date(session.lastActiveAt ?? session.createdAt).toLocaleDateString('es', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
                     </span>
                     <span className="flex items-center gap-1.5">
                       <MessageSquare className="w-3 h-3" />

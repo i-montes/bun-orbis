@@ -1,5 +1,5 @@
 import { getConfig, type Memory, createLogger, type RelationType, type MemoryEdge } from '@orbis/shared';
-import { MemorStore } from './store/store.js';
+import { MemorStore, type SessionRow, type SessionMessageRow } from './store/store.js';
 import { EmbeddingManager } from './embeddings/manager.js';
 import { type VectorIndex } from './vectors/index.js';
 import { GraphManager } from './graph/manager.js';
@@ -134,6 +134,39 @@ export class Memor {
    */
   getAllEdges(): MemoryEdge[] {
     return this.graph.getAllEdges();
+  }
+
+  // ── Sessions ────────────────────────────────────────────────────────────
+
+  insertSession(id: string, createdAt: number): void {
+    this.store.insertSession(id, createdAt);
+  }
+
+  updateSession(id: string, patch: { name?: string; lastActiveAt?: number }): void {
+    this.store.updateSession(id, patch);
+  }
+
+  getSession(id: string): SessionRow | null {
+    return this.store.getSession(id);
+  }
+
+  getAllSessions(): SessionRow[] {
+    return this.store.getAllSessions();
+  }
+
+  deleteSession(id: string): void {
+    this.store.deleteSession(id);
+  }
+
+  insertSessionMessage(msg: {
+    id: string; sessionId: string; role: string; content: string;
+    toolCalls?: any[]; createdAt: number;
+  }): void {
+    this.store.insertSessionMessage(msg);
+  }
+
+  getSessionMessages(sessionId: string): SessionMessageRow[] {
+    return this.store.getSessionMessages(sessionId);
   }
 
   /**

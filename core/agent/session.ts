@@ -1,9 +1,10 @@
-import { ollamaChatStream, type OllamaMessage, type OllamaToolCall } from '../providers/ollama/provider'
+import { ollamaChatStream, ollamaChat, type OllamaMessage, type OllamaToolCall } from '../providers/ollama/provider'
 import { toolRegistry, memor } from '../tools/index'
 import { routerAgent } from './router'
 import soulPrompt from '../prompts/soul'
-import { createLogger } from '@orbis/shared'
+import { createLogger, generateId } from '@orbis/shared'
 import type { AgentEvent, AgentSessionConfig } from './types'
+import type { SessionMessageRow } from '../memor/src/store/store'
 
 const logger = createLogger('agent:session')
 
@@ -27,9 +28,48 @@ export class AgentSession {
   private lastActivity: number = Date.now()
   private chain: Promise<void> = Promise.resolve()
 
-  constructor(id: string) {
+  constructor(id: string, isNew = true) {
     this.id = id
-    logger.info(`Nueva sesión: ${id}`)
+    if (isNew) {
+      try {
+        memor.insertSession(id, Date.now())
+      } catch (err: any) {
+        logger.warn(`No se pudo registrar sesión ${id} en DB: ${err.message}`)
+      }
+    }
+    logger.info(`${isNew ? 'Nueva' : 'Restaurada'} sesión: ${id}`)
+  }
+
+  /** Carga el historial desde la DB (síncrono). Llamar desde AgentManager al restaurar. */
+  loadHistory(): void {
+    try {
+      const rows = memor.getSessionMessages(this.id)
+      this.history = rows.map((r: SessionMessageRow) => ({
+        role: r.role as OllamaMessage['role'],
+        content: r.content,
+        ...(r.toolCalls ? { tool_calls: r.toolCalls } : {}),
+      }))
+      logger.info(`Sesión ${this.id}: ${this.history.length} mensajes restaurados`)
+    } catch (err: any) {
+      logger.warn(`No se pudo restaurar historial de sesión ${this.id}: ${err.message}`)
+    }
+  }
+
+  /** Genera un nombre para la sesión basado en el primer mensaje (no bloquea). */
+  private generateName(firstMessage: string): void {
+    ollamaChat({
+      messages: [
+        { role: 'system', content: 'Responde SOLO con un título corto (máximo 6 palabras) que resuma el tema de esta conversación. Sin puntuación final ni comillas.' },
+        { role: 'user', content: firstMessage },
+      ],
+      stream: false,
+    }).then(res => {
+      const name = res.message.content.trim().replace(/^["']|["']$/g, '').slice(0, 80)
+      memor.updateSession(this.id, { name })
+      logger.info(`Sesión ${this.id} renombrada: "${name}"`)
+    }).catch(err => {
+      logger.warn(`No se pudo generar nombre para sesión ${this.id}: ${err.message}`)
+    })
   }
 
   get lastActiveAt(): number {
@@ -72,6 +112,11 @@ export class AgentSession {
     }
 
     try {
+      // Generar nombre en el primer turno (no bloquea)
+      if (this.history.length === 0) {
+        this.generateName(userMessage)
+      }
+
       // 1. Pre-búsqueda de memoria con el mensaje del usuario
       const memResults = await memor.search(userMessage, { topK: 5, expandGraph: true }).catch(() => [])
       emit({ type: 'memory', count: memResults.length })
@@ -92,11 +137,15 @@ export class AgentSession {
       // 3.5. Enrutar herramientas
       const toolsToUse = await routerAgent.route(userMessage, config.model)
       
-      // Siempre añadiremos "inspect_tool" si no está ya
-      const inspectDef = toolRegistry.getToolsByNames(['inspect_tool'])[0]
-      if (inspectDef && !toolsToUse.find(t => t.function.name === 'inspect_tool')) {
-        toolsToUse.push(inspectDef)
+      // Herramientas que siempre deben estar disponibles independientemente del router
+      for (const name of ['inspect_tool', 'web_search']) {
+        if (!toolsToUse.find(t => t.function.name === name)) {
+          const def = toolRegistry.getToolsByNames([name])[0]
+          if (def) toolsToUse.push(def)
+        }
       }
+
+      emit({ type: 'routing', tools: toolsToUse.map(t => t.function.name) })
 
       // 4. Loop ReAct
       let iterations = 0
@@ -122,10 +171,11 @@ export class AgentSession {
                content = "He completado la tarea en base a mis herramientas pero no generé texto adicional."
             }
           }
-          // Respuesta final — guardar en historial y cerrar
+          // Respuesta final — guardar en historial, persistir y cerrar
           emit({ type: 'done', model, durationMs, evalTokens, promptTokens })
           this.history.push({ role: 'user',      content: userMessage })
           this.history.push({ role: 'assistant', content })
+          this.persistTurn(userMessage, content)
           break
         }
 
@@ -215,6 +265,18 @@ export class AgentSession {
     }
 
     return { toolCalls, content, model, durationMs, evalTokens, promptTokens }
+  }
+
+  /** Persiste el turno usuario+asistente en la DB. */
+  private persistTurn(userMessage: string, assistantContent: string): void {
+    const now = Date.now()
+    try {
+      memor.insertSessionMessage({ id: generateId(), sessionId: this.id, role: 'user',      content: userMessage,       createdAt: now })
+      memor.insertSessionMessage({ id: generateId(), sessionId: this.id, role: 'assistant', content: assistantContent,  createdAt: now + 1 })
+      memor.updateSession(this.id, { lastActiveAt: now })
+    } catch (err: any) {
+      logger.warn(`No se pudo persistir turno en sesión ${this.id}: ${err.message}`)
+    }
   }
 
   /** Limpia el historial de la sesión sin destruirla. */

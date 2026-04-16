@@ -4,6 +4,7 @@
  */
 export type AgentEvent =
   | { type: 'memory';      count: number }
+  | { type: 'routing';     tools: string[] }
   | { type: 'thinking';    delta: string }
   | { type: 'content';     delta: string }
   | { type: 'tool_call';   name: string; input: Record<string, unknown> }

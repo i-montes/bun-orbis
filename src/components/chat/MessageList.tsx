@@ -6,6 +6,7 @@ import {
   streamingThinking,
   streamingToolCalls,
   streamingMemory,
+  streamingRouting,
 } from "@/stores/chatStore";
 import MessageBubble from "./message";
 
@@ -15,6 +16,7 @@ export default function MessageList() {
   const thinkChunks  = useStore(streamingThinking);
   const toolCallsMap = useStore(streamingToolCalls);
   const memoryMap    = useStore(streamingMemory);
+  const routingMap   = useStore(streamingRouting);
   const bottomRef    = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -22,7 +24,8 @@ export default function MessageList() {
   }, [messages, chunks, toolCallsMap]);
 
   return (
-    <div className="w-full max-w-3xl max-h-screen overflow-y-auto hide-scrollbar flex flex-col space-y-16 py-32 z-10">
+    <div className="w-full max-w-3xl flex flex-col space-y-16 py-32 z-10 min-h-screen">
+      <div className="flex-1" />
       {/* Empty state */}
       <div
         className={`fixed top-[40vh] left-1/2 -translate-x-1/2 flex flex-col items-center justify-center space-y-4 transition-all duration-700 ease-[cubic-bezier(0.23,1,0.32,1)] pointer-events-none z-0
@@ -58,6 +61,10 @@ export default function MessageList() {
           ? memoryMap[msg.id]
           : msg.memoryCount;
 
+        const routingTools = isStreaming
+          ? routingMap[msg.id]
+          : msg.routingTools;
+
         const role = msg.role === "user" ? "user" : "assistant";
 
         return (
@@ -68,6 +75,7 @@ export default function MessageList() {
             thinking={thinking}
             toolCalls={toolCalls}
             memoryCount={memoryCount}
+            routingTools={routingTools}
             durationMs={msg.durationMs}
             model={msg.model}
             isStreaming={isStreaming}

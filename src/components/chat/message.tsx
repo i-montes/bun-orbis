@@ -1,6 +1,8 @@
 import { useState, useEffect } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
 import {
   Accordion,
   AccordionContent,
@@ -16,6 +18,8 @@ const TOOL_ICONS: Record<string, string> = {
   search_memory: "manage_search",
   update_memory: "edit_note",
   delete_memory: "bookmark_remove",
+  web_search:    "travel_explore",
+  inspect_tool:  "info",
 };
 
 const TOOL_LABELS: Record<string, string> = {
@@ -23,6 +27,8 @@ const TOOL_LABELS: Record<string, string> = {
   search_memory: "Search memory",
   update_memory: "Update memory",
   delete_memory: "Delete memory",
+  web_search:    "Web search",
+  inspect_tool:  "Inspect tool",
 };
 
 // ── ToolCallRow ───────────────────────────────────────────────────────────────
@@ -114,16 +120,17 @@ function ToolCallRow({
 // ── MessageProps ──────────────────────────────────────────────────────────────
 
 interface MessageProps {
-  role:          "user" | "assistant";
-  content:       string;
-  thinking?:     string;
-  toolCalls?:    ToolCallEntry[];
-  memoryCount?:  number;
-  durationMs?:   number;
-  model?:        string;
-  isStreaming?:  boolean;
-  evalTokens?:   number;
-  promptTokens?: number;
+  role:           "user" | "assistant";
+  content:        string;
+  thinking?:      string;
+  toolCalls?:     ToolCallEntry[];
+  routingTools?:  string[];
+  memoryCount?:   number;
+  durationMs?:    number;
+  model?:         string;
+  isStreaming?:   boolean;
+  evalTokens?:    number;
+  promptTokens?:  number;
 }
 
 // ── Componente principal ──────────────────────────────────────────────────────
@@ -133,6 +140,7 @@ export default function Message({
   content,
   thinking,
   toolCalls,
+  routingTools,
   memoryCount,
   durationMs,
   model,
@@ -248,6 +256,33 @@ export default function Message({
         </div>
       )}
 
+      {/* Router: tools armed */}
+      {routingTools && routingTools.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 w-full max-w-2xl">
+          <span className="text-[9px] uppercase tracking-[0.18em] text-on-surface-variant/25 mr-1 shrink-0">
+            Router
+          </span>
+          {routingTools.map((name) => {
+            const used  = toolCalls?.some(c => c.name === name);
+            const icon  = TOOL_ICONS[name]  ?? "build";
+            const label = TOOL_LABELS[name] ?? name.replace(/_/g, " ");
+            return (
+              <span
+                key={name}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] uppercase tracking-[0.14em] border transition-colors duration-200
+                  ${used
+                    ? "bg-primary-fixed/10 border-primary-fixed/25 text-primary-fixed/70"
+                    : "bg-surface-container-low/30 border-outline-variant/10 text-on-surface-variant/30"
+                  }`}
+              >
+                <span className="material-symbols-outlined text-[11px]">{icon}</span>
+                {label}
+              </span>
+            );
+          })}
+        </div>
+      )}
+
       {/* Tool trace */}
       {hasTools && (
         <div className="w-full max-w-2xl space-y-1.5">
@@ -280,7 +315,12 @@ export default function Message({
             prose-hr:border-outline-variant/20
           "
         >
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm, remarkMath]}
+            rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: false }]]}
+          >
+            {content}
+          </ReactMarkdown>
         </div>
       )}
 

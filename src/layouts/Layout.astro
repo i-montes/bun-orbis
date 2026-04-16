@@ -25,10 +25,11 @@ import { ScrollArea } from "@/components/ui/scroll-area";
       rel="stylesheet"
     />
     <title>Orbis OS | The Singular Void</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css" integrity="sha384-5TcZemv2l/9On385z///+d7MSYlvIEw9FuZTIdZ14vJLqWphw7e7ZPuOiCHJcFCP" crossorigin="anonymous" />
   </head>
   <body>
     <TooltipProvider>
-      <ScrollArea id="main-scroll" className="h-screen">
+      <ScrollArea client:load id="main-scroll" className="h-screen w-full relative">
         <Navbar />
         <slot />
         <Footer />

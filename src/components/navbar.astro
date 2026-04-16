@@ -1,6 +1,7 @@
 ---
 const pathname = Astro.url.pathname;
 import SessionLauncher from "./chat/SessionLauncher.tsx";
+import NewSessionButton from "./chat/NewSessionButton.tsx";
 
 const navItems = [
   {
@@ -76,6 +77,9 @@ function isActive(href: string): boolean {
 
   <!-- Right controls -->
   <div class="flex items-center space-x-6">
+    <!-- Nueva sesión -->
+    <NewSessionButton client:load />
+
     <!-- Session Search -->
     <SessionLauncher client:load />
 

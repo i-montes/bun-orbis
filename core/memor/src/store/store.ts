@@ -8,6 +8,23 @@ import { VectorIndex } from '../vectors/index.js';
 
 const logger = createLogger('memor:store');
 
+export interface SessionRow {
+  id: string
+  name: string | null
+  createdAt: number
+  lastActiveAt: number | null
+  messageCount?: number
+}
+
+export interface SessionMessageRow {
+  id: string
+  sessionId: string
+  role: string
+  content: string
+  toolCalls: any[] | null
+  createdAt: number
+}
+
 export class MemorStore {
   public db: Database;
   public dbPath: string = '';
@@ -265,6 +282,122 @@ export class MemorStore {
       return result.count;
     } catch (error) {
       throw new DatabaseError('Failed to count memories', 'COUNT_MEMORIES_FAILED', error);
+    }
+  }
+
+  // ── Sessions ──────────────────────────────────────────────────────────────
+
+  insertSession(id: string, createdAt: number): void {
+    const stmt = this.db.prepare(`
+      INSERT OR IGNORE INTO sessions (id, created_at, last_active_at)
+      VALUES (?, ?, ?)
+    `)
+    try {
+      stmt.run(id, createdAt, createdAt)
+    } catch (error) {
+      throw new DatabaseError(`Failed to insert session ${id}`, 'INSERT_SESSION_FAILED', error)
+    }
+  }
+
+  updateSession(id: string, patch: { name?: string; lastActiveAt?: number }): void {
+    const parts: string[] = []
+    const values: unknown[] = []
+    if (patch.name !== undefined) { parts.push('name = ?'); values.push(patch.name) }
+    if (patch.lastActiveAt !== undefined) { parts.push('last_active_at = ?'); values.push(patch.lastActiveAt) }
+    if (parts.length === 0) return
+    values.push(id)
+    const stmt = this.db.prepare(`UPDATE sessions SET ${parts.join(', ')} WHERE id = ?`)
+    try {
+      stmt.run(...(values as []))
+    } catch (error) {
+      throw new DatabaseError(`Failed to update session ${id}`, 'UPDATE_SESSION_FAILED', error)
+    }
+  }
+
+  getSession(id: string): SessionRow | null {
+    const stmt = this.db.prepare('SELECT * FROM sessions WHERE id = ?')
+    try {
+      const row = stmt.get(id) as any
+      if (!row) return null
+      return { id: row.id, name: row.name, createdAt: row.created_at, lastActiveAt: row.last_active_at }
+    } catch (error) {
+      throw new DatabaseError(`Failed to get session ${id}`, 'GET_SESSION_FAILED', error)
+    }
+  }
+
+  getAllSessions(): SessionRow[] {
+    const stmt = this.db.prepare(`
+      SELECT s.*, (SELECT COUNT(*) FROM session_messages sm WHERE sm.session_id = s.id) as message_count
+      FROM sessions s
+      ORDER BY COALESCE(s.last_active_at, s.created_at) DESC
+    `)
+    try {
+      const rows = stmt.all() as any[]
+      return rows.map(row => ({
+        id: row.id,
+        name: row.name,
+        createdAt: row.created_at,
+        lastActiveAt: row.last_active_at,
+        messageCount: row.message_count as number,
+      }))
+    } catch (error) {
+      throw new DatabaseError('Failed to get all sessions', 'GET_ALL_SESSIONS_FAILED', error)
+    }
+  }
+
+  deleteSession(id: string): void {
+    const stmt = this.db.prepare('DELETE FROM sessions WHERE id = ?')
+    try {
+      stmt.run(id)
+    } catch (error) {
+      throw new DatabaseError(`Failed to delete session ${id}`, 'DELETE_SESSION_FAILED', error)
+    }
+  }
+
+  // ── Session messages ───────────────────────────────────────────────────────
+
+  insertSessionMessage(msg: {
+    id: string
+    sessionId: string
+    role: string
+    content: string
+    toolCalls?: any[]
+    createdAt: number
+  }): void {
+    const stmt = this.db.prepare(`
+      INSERT INTO session_messages (id, session_id, role, content, tool_calls, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `)
+    try {
+      stmt.run(
+        msg.id,
+        msg.sessionId,
+        msg.role,
+        msg.content,
+        msg.toolCalls ? JSON.stringify(msg.toolCalls) : null,
+        msg.createdAt,
+      )
+    } catch (error) {
+      throw new DatabaseError(`Failed to insert message for session ${msg.sessionId}`, 'INSERT_SESSION_MESSAGE_FAILED', error)
+    }
+  }
+
+  getSessionMessages(sessionId: string): SessionMessageRow[] {
+    const stmt = this.db.prepare(
+      'SELECT * FROM session_messages WHERE session_id = ? ORDER BY created_at ASC'
+    )
+    try {
+      const rows = stmt.all(sessionId) as any[]
+      return rows.map(row => ({
+        id: row.id,
+        sessionId: row.session_id,
+        role: row.role,
+        content: row.content,
+        toolCalls: row.tool_calls ? JSON.parse(row.tool_calls) : null,
+        createdAt: row.created_at,
+      }))
+    } catch (error) {
+      throw new DatabaseError(`Failed to get messages for session ${sessionId}`, 'GET_SESSION_MESSAGES_FAILED', error)
     }
   }
 

@@ -36,7 +36,7 @@
     "transport": "stdio"
   },
   "chat": {
-    "model": "qwen3.5:9b"
+    "model": "gemma4:e4b"
   },
   "logger": {
     "level": "info",

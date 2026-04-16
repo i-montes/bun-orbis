@@ -14,6 +14,23 @@ export default defineConfig({
           target: 'http://localhost:3000',
           changeOrigin: true,
         },
+        '/api/sessions': {
+          target: 'http://localhost:3000',
+          changeOrigin: true,
+        },
+        '/api/model': {
+          target: 'http://localhost:3000',
+          changeOrigin: true,
+        },
+      },
+      watch: {
+        ignored: [
+          '**/data/**',
+          '**/core/**',
+          '**/*.db',
+          '**/*.db-wal',
+          '**/*.db-shm',
+        ],
       },
     },
   },
