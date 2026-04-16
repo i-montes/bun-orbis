@@ -3,8 +3,7 @@ import { useStore } from "@nanostores/react";
 import {
   chatMessages,
   streamingChunks,
-  streamingThinking,
-  streamingToolCalls,
+  streamingSteps,
   streamingMemory,
   streamingRouting,
 } from "@/stores/chatStore";
@@ -13,15 +12,14 @@ import MessageBubble from "./message";
 export default function MessageList() {
   const messages     = useStore(chatMessages);
   const chunks       = useStore(streamingChunks);
-  const thinkChunks  = useStore(streamingThinking);
-  const toolCallsMap = useStore(streamingToolCalls);
+  const stepsMap     = useStore(streamingSteps);
   const memoryMap    = useStore(streamingMemory);
   const routingMap   = useStore(streamingRouting);
   const bottomRef    = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, chunks, toolCallsMap]);
+  }, [messages, chunks, stepsMap]);
 
   return (
     <div className="w-full max-w-3xl flex flex-col space-y-16 py-32 z-10 min-h-screen">
@@ -49,13 +47,9 @@ export default function MessageList() {
           ? msg.content + (chunks[msg.id] ?? "")
           : msg.content;
 
-        const thinking = isStreaming
-          ? thinkChunks[msg.id]
-          : msg.thinking;
-
-        const toolCalls = isStreaming
-          ? toolCallsMap[msg.id]
-          : msg.toolCalls;
+        const processSteps = isStreaming
+          ? stepsMap[msg.id]
+          : msg.processSteps;
 
         const memoryCount = isStreaming
           ? memoryMap[msg.id]
@@ -72,8 +66,7 @@ export default function MessageList() {
             key={msg.id}
             role={role}
             content={content}
-            thinking={thinking}
-            toolCalls={toolCalls}
+            processSteps={processSteps}
             memoryCount={memoryCount}
             routingTools={routingTools}
             durationMs={msg.durationMs}

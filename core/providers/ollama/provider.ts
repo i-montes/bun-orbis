@@ -12,6 +12,7 @@ export interface OllamaToolFunction {
       type: string
       description?: string
       enum?: string[]
+      items?: { type: string }
       properties?: Record<string, any>
       required?: string[]
     }>

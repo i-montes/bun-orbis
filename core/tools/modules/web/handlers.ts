@@ -1,6 +1,6 @@
 import { ollamaChat } from '../../../providers/ollama/provider'
 import { getConfig, createLogger } from '@orbis/shared'
-import webSummarizePrompt from '../../../prompts/web-summarize'
+import { systemPrompt, buildUserPrompt } from '../../../prompts/web-summarize'
 import type { ToolResult } from '../../types'
 
 const logger = createLogger('tools:web')
@@ -26,6 +26,7 @@ interface SearchResult {
   url:         string
   hostname:    string
   description: string
+  content?:    string
 }
 
 // ── Rate limiter global ───────────────────────────────────────────────────────
@@ -52,6 +53,33 @@ function enqueue<T>(fn: () => Promise<T>): Promise<T> {
 
 function stripTags(html: string): string {
   return html.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#x27;/g, "'").replace(/&quot;/g, '"').trim()
+}
+
+async function fetchPageContent(url: string): Promise<string> {
+  try {
+    const res = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(5000) })
+    if (!res.ok) return ''
+    const html = await res.text()
+    
+    // Extraer solo body si existe
+    const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i)
+    let body = bodyMatch ? bodyMatch[1]! : html
+    
+    // Eliminar scripts y styles
+    body = body.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, ' ')
+    body = body.replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, ' ')
+    
+    // Eliminar tags y decodificar
+    body = stripTags(body)
+    
+    // Limpiar whitespace
+    body = body.replace(/\s+/g, ' ').trim()
+    
+    // Truncar para no desbordar contexto (6000 chars ≈ 1500 tokens)
+    return body.substring(0, 6000)
+  } catch (err) {
+    return ''
+  }
 }
 
 async function ddgSearch(query: string, topK: number): Promise<SearchResult[]> {
@@ -99,14 +127,14 @@ async function ddgSearch(query: string, topK: number): Promise<SearchResult[]> {
 
 async function summarize(query: string, results: SearchResult[]): Promise<string> {
   const resultBlock = results
-    .map((r, i) => `[${i + 1}] ${r.title}\nURL: ${r.url}\n${r.description}`)
-    .join('\n\n')
+    .map((r, i) => `[Resultado ${i + 1}]\nTítulo: ${r.title}\nURL: ${r.url}\nContenido extraído:\n${r.content || r.description}`)
+    .join('\n\n---\n\n')
 
   const res = await ollamaChat({
     model:    getConfig().chat?.model,
     messages: [
-      { role: 'system', content: webSummarizePrompt },
-      { role: 'user',   content: `Consulta: ${query}\n\nResultados:\n${resultBlock}` },
+      { role: 'system', content: systemPrompt },
+      { role: 'user',   content: buildUserPrompt(query, resultBlock) },
     ],
     stream: false,
     think:  false,
@@ -136,10 +164,23 @@ export async function handleWebSearch(args: Record<string, unknown>): Promise<To
         return { ok: true, output: { summary: 'No se encontraron resultados para esta búsqueda.', results: [] } }
       }
 
-      logger.info(`${results.length} resultado(s) encontrados, generando resumen...`)
-      const summary = await summarize(query, results)
+      logger.info(`${results.length} resultado(s) encontrados, extrayendo contenido de páginas...`)
+      
+      const enrichedResults = await Promise.all(
+        results.map(async (r) => {
+          logger.debug(`Fetching ${r.url}`)
+          const content = await fetchPageContent(r.url)
+          return { ...r, content: content || r.description }
+        })
+      )
 
-      return { ok: true, output: { summary, results } }
+      logger.info(`Generando resumen final con el contenido extraído...`)
+      const summary = await summarize(query, enrichedResults)
+
+      // Evitamos pasar el contenido extraído gigante al orquestador principal
+      const cleanResults = enrichedResults.map(({ content, ...rest }) => rest)
+
+      return { ok: true, output: { summary, results: cleanResults } }
     } catch (err: any) {
       logger.error(`Error en web_search: ${err.message}`)
       return { ok: false, error: `Error al buscar en internet: ${err.message}` }

@@ -2,6 +2,7 @@ import { POST, OPTIONS } from './chat'
 import { agentManager } from './agent/index'
 import { memor } from './tools/index'
 import { getConfig } from '@orbis/shared'
+import { resolveAnswers } from './agent/questions'
 
 // Iniciar el gestor de sesiones (limpieza periódica)
 agentManager.start()
@@ -68,6 +69,21 @@ const server = Bun.serve({
         const id = new URL(req.url).pathname.split('/').at(-1)!
         try {
           agentManager.delete(id)
+          return json({ ok: true })
+        } catch (err: any) {
+          return json({ error: err.message }, 500)
+        }
+      },
+    },
+    '/api/sessions/:id/answers': {
+      OPTIONS: () => new Response(null, { status: 204, headers: corsHeaders }),
+      POST: async (req: Request) => {
+        const parts = new URL(req.url).pathname.split('/')
+        const id    = parts[parts.length - 2]!
+        try {
+          const body    = await req.json() as { answers: Record<string, string[]> }
+          const ok      = resolveAnswers(id, body.answers ?? {})
+          if (!ok) return json({ error: 'No hay preguntas pendientes para esta sesión.' }, 404)
           return json({ ok: true })
         } catch (err: any) {
           return json({ error: err.message }, 500)

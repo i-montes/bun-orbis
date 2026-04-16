@@ -1,6 +1,7 @@
 ---
 import MessageList from "./MessageList.tsx";
 import InputMessage from "./input-message.astro";
+import QuestionPanel from "./QuestionPanel.tsx";
 ---
 
 <main
@@ -11,4 +12,7 @@ import InputMessage from "./input-message.astro";
 
   <!-- Centerpiece Input -->
   <InputMessage />
+
+  <!-- Ask User Question Panel -->
+  <QuestionPanel client:load />
 </main>

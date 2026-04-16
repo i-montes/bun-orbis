@@ -3,8 +3,14 @@ import { toolRegistry, memor } from '../tools/index'
 import { routerAgent } from './router'
 import soulPrompt from '../prompts/soul'
 import { createLogger, generateId } from '@orbis/shared'
-import type { AgentEvent, AgentSessionConfig } from './types'
+import { homedir } from 'node:os'
+import { resolve, relative } from 'node:path'
+import { stat } from 'node:fs/promises'
+import type { AgentEvent, AgentSessionConfig, AskQuestion } from './types'
 import type { SessionMessageRow } from '../memor/src/store/store'
+import { waitForAnswers } from './questions'
+
+const HOME = homedir()
 
 const logger = createLogger('agent:session')
 
@@ -27,6 +33,7 @@ export class AgentSession {
   private history: OllamaMessage[] = []
   private lastActivity: number = Date.now()
   private chain: Promise<void> = Promise.resolve()
+  private cwd: string = HOME
 
   constructor(id: string, isNew = true) {
     this.id = id
@@ -118,27 +125,16 @@ export class AgentSession {
       }
 
       // 1. Pre-búsqueda de memoria con el mensaje del usuario
+      emit({ type: 'status', phase: 'memory_search', label: 'Buscando en memoria' })
       const memResults = await memor.search(userMessage, { topK: 5, expandGraph: true }).catch(() => [])
       emit({ type: 'memory', count: memResults.length })
 
-      // 2. Construir system message con contexto de memoria inyectado
-      const systemContent =
-        memResults.length > 0
-          ? `${soulPrompt}\n\n# CONTEXTO DE MEMORIA\n${memResults.map((r: { memory: { content: any } }) => `- ${r.memory.content}`).join('\n')}`
-          : soulPrompt
-
-      // 3. Armar mensajes para este turno: system + historial + mensaje nuevo
-      const messages: OllamaMessage[] = [
-        { role: 'system', content: systemContent },
-        ...this.history,
-        { role: 'user', content: userMessage },
-      ]
-
-      // 3.5. Enrutar herramientas
+      // 2. Enrutar herramientas antes de construir el system message
+      emit({ type: 'status', phase: 'routing', label: 'Ejecutando enrutador' })
       const toolsToUse = await routerAgent.route(userMessage, config.model)
-      
+
       // Herramientas que siempre deben estar disponibles independientemente del router
-      for (const name of ['inspect_tool', 'web_search']) {
+      for (const name of ['inspect_tool', 'web_search', 'enter_plan_mode', 'ask_user']) {
         if (!toolsToUse.find(t => t.function.name === name)) {
           const def = toolRegistry.getToolsByNames([name])[0]
           if (def) toolsToUse.push(def)
@@ -147,7 +143,25 @@ export class AgentSession {
 
       emit({ type: 'routing', tools: toolsToUse.map(t => t.function.name) })
 
-      // 4. Loop ReAct
+      // 3. Construir system message con memoria + herramientas activadas inyectadas
+      const toolsSection = toolsToUse.length > 0
+        ? `\n\n# HERRAMIENTAS ACTIVADAS ESTE TURNO\nLas siguientes herramientas están disponibles. Úsalas cuando sean apropiadas:\n${toolsToUse.map(t => `- **${t.function.name}**: ${t.function.description.split('.')[0]}.`).join('\n')}`
+        : ''
+
+      const systemContent =
+        memResults.length > 0
+          ? `${soulPrompt}${toolsSection}\n\n# CONTEXTO DE MEMORIA\n${memResults.map((r: { memory: { content: any } }) => `- ${r.memory.content}`).join('\n')}`
+          : `${soulPrompt}${toolsSection}`
+
+      // 4. Armar mensajes para este turno: system + historial + mensaje nuevo
+      const messages: OllamaMessage[] = [
+        { role: 'system', content: systemContent },
+        ...this.history,
+        { role: 'user', content: userMessage },
+      ]
+
+      // 5. Loop ReAct
+      emit({ type: 'status', phase: 'generating', label: 'Generando respuesta' })
       let iterations = 0
 
       while (iterations++ < maxIter) {
@@ -188,7 +202,86 @@ export class AgentSession {
 
           emit({ type: 'tool_call', name, input })
 
-          const result = await toolRegistry.execute(name, input)
+          // ── Intercepción de set_cwd ──────────────────────────────────────
+          if (name === 'set_cwd') {
+            const rawPath = String(input.path ?? '').trim()
+            const resolved = rawPath ? resolve(HOME, rawPath) : HOME
+            let cwdResult: import('./types').AgentEvent
+
+            try {
+              const s = await stat(resolved)
+              if (!s.isDirectory()) throw new Error(`No es un directorio: ${resolved}`)
+              if (!resolved.startsWith(HOME)) throw new Error(`Ruta fuera del home: ${resolved}`)
+              this.cwd = resolved
+              const rel = relative(HOME, this.cwd)
+              cwdResult = { type: 'tool_result', name, ok: true, output: { cwd: this.cwd, rel: rel || '~' } }
+            } catch (e: any) {
+              cwdResult = { type: 'tool_result', name, ok: false, error: e.message }
+            }
+            emit(cwdResult)
+            messages.push({
+              role:    'tool',
+              content: cwdResult.ok
+                ? `Directorio de trabajo establecido: ${this.cwd}`
+                : `Error: ${(cwdResult as any).error}`,
+            })
+            continue
+          }
+
+          // ── Intercepción de ask_user ─────────────────────────────────────
+          if (name === 'ask_user') {
+            const context   = input.context ? String(input.context) : undefined
+            const rawItems  = Array.isArray(input.questions) ? input.questions : []
+
+            // El modelo puede enviar las preguntas como objetos o como JSON strings
+            const questions: AskQuestion[] = rawItems.map((item: unknown, i: number) => {
+              try {
+                const q = typeof item === 'string' ? JSON.parse(item) : item as Record<string, unknown>
+                return {
+                  id:       String(q.id       ?? `q${i + 1}`),
+                  text:     String(q.text      ?? q.question ?? ''),
+                  options:  Array.isArray(q.options) ? q.options.map(String) : [],
+                  multiple: Boolean(q.multiple ?? false),
+                }
+              } catch {
+                return { id: `q${i + 1}`, text: String(item), options: [], multiple: false }
+              }
+            }).filter((q: AskQuestion) => q.text)
+
+            if (questions.length === 0) {
+              emit({ type: 'tool_result', name, ok: false, error: 'No se proporcionaron preguntas válidas.' })
+              messages.push({ role: 'tool', content: 'Error: no se proporcionaron preguntas válidas.' })
+              continue
+            }
+
+            emit({ type: 'questions', context, questions })
+
+            let answers: Record<string, string[]>
+            try {
+              answers = await waitForAnswers(this.id)
+            } catch (err: any) {
+              emit({ type: 'tool_result', name, ok: false, error: err.message })
+              messages.push({ role: 'tool', content: `Error: ${err.message}` })
+              continue
+            }
+
+            // Formatear respuestas como texto para el modelo
+            const formatted = questions
+              .map(q => {
+                const selected = (answers[q.id] ?? []).join(', ') || '(sin respuesta)'
+                return `- ${q.text}\n  Respuesta: ${selected}`
+              })
+              .join('\n')
+
+            const toolContent = `Respuestas del usuario:\n${formatted}`
+            emit({ type: 'tool_result', name, ok: true, output: { answers, formatted } })
+            messages.push({ role: 'tool', content: toolContent })
+            continue
+          }
+
+          // Inyectar cwd actual en los argumentos de todas las demás tools
+          const enrichedInput = { ...input, _cwd: this.cwd }
+          const result = await toolRegistry.execute(name, enrichedInput)
 
           emit({ type: 'tool_result', name, ok: result.ok, output: result.output, error: result.error })
 

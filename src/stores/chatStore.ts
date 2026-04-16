@@ -16,6 +16,12 @@ export interface ToolCallEntry {
   }
 }
 
+export type ProcessStep =
+  | { type: 'status';   label: string; sublabel?: string; done: boolean }
+  | { type: 'thinking'; content: string }
+  | { type: 'tool';     call: ToolCallEntry }
+
+
 export interface AgentStep {
   id:          string
   agentId:     string
@@ -32,7 +38,6 @@ export interface Message {
   id:            string
   role:          MessageRole
   content:       string          // markdown / texto plano
-  thinking?:     string          // cadena de razonamiento
   status:        MessageStatus
   timestamp:     number
   evalTokens?:   number          // tokens generados
@@ -41,7 +46,7 @@ export interface Message {
   model?:        string          // modelo usado
   memoryCount?:  number          // nodos de memoria consultados
   routingTools?: string[]        // herramientas armadas por el router
-  toolCalls?:    ToolCallEntry[] // herramientas invocadas en este turno
+  processSteps?: ProcessStep[]   // hilo secuencial de herramientas y pensamiento
   steps?:        AgentStep[]
   attachments?:  Attachment[]
 }
@@ -52,6 +57,23 @@ export interface Attachment {
   type: 'image' | 'file'
   url:  string
 }
+
+// --- Ask questions ---
+
+export interface AskQuestion {
+  id:       string
+  text:     string
+  options:  string[]
+  multiple?: boolean
+}
+
+export interface ActiveQuestions {
+  sessionId: string
+  context?:  string
+  questions: AskQuestion[]
+}
+
+export const activeQuestions = atom<ActiveQuestions | null>(null)
 
 // --- Stores ---
 
@@ -64,8 +86,7 @@ export const modelContextLength  = atom<number | null>(null)   // max tokens del
 export const lastPromptTokens    = atom<number>(0)             // tokens del último turno
 
 export const streamingChunks    = map<Record<string, string>>({})
-export const streamingThinking  = map<Record<string, string>>({})
-export const streamingToolCalls = map<Record<string, ToolCallEntry[]>>({})
+export const streamingSteps     = map<Record<string, ProcessStep[]>>({})
 export const streamingMemory    = map<Record<string, number>>({})
 export const streamingRouting   = map<Record<string, string[]>>({})
 
@@ -160,11 +181,6 @@ export function appendStreamChunk(messageId: string, delta: string) {
   streamingChunks.setKey(messageId, current + delta)
 }
 
-export function appendThinkingChunk(messageId: string, delta: string) {
-  const current = streamingThinking.get()[messageId] ?? ''
-  streamingThinking.setKey(messageId, current + delta)
-}
-
 export function setStreamingMemory(messageId: string, count: number) {
   streamingMemory.setKey(messageId, count)
 }
@@ -173,9 +189,41 @@ export function setStreamingRouting(messageId: string, tools: string[]) {
   streamingRouting.setKey(messageId, tools)
 }
 
+export function appendStatusStep(messageId: string, label: string): void {
+  const steps = streamingSteps.get()[messageId] ?? []
+  streamingSteps.setKey(messageId, [...steps, { type: 'status', label, done: false }])
+}
+
+export function completeLastStatusStep(messageId: string, sublabel?: string): void {
+  const steps = [...(streamingSteps.get()[messageId] ?? [])]
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i]
+    if (step!.type === 'status' && !step!.done) {
+      steps[i] = { type: 'status', label: step.label, sublabel, done: true }
+      break
+    }
+  }
+  streamingSteps.setKey(messageId, steps)
+}
+
+export function appendThinkingChunk(messageId: string, delta: string) {
+  const steps = streamingSteps.get()[messageId] ?? []
+  const last = steps[steps.length - 1]
+  
+  if (last?.type === 'thinking') {
+    // Append to existing thinking block
+    const updated = [...steps]
+    updated[updated.length - 1] = { type: 'thinking', content: last.content + delta }
+    streamingSteps.setKey(messageId, updated)
+  } else {
+    // Start new thinking block
+    streamingSteps.setKey(messageId, [...steps, { type: 'thinking', content: delta }])
+  }
+}
+
 export function appendToolCall(messageId: string, call: Omit<ToolCallEntry, 'result'>) {
-  const current = streamingToolCalls.get()[messageId] ?? []
-  streamingToolCalls.setKey(messageId, [...current, call])
+  const steps = streamingSteps.get()[messageId] ?? []
+  streamingSteps.setKey(messageId, [...steps, { type: 'tool', call }])
 }
 
 export function updateToolResult(
@@ -183,15 +231,16 @@ export function updateToolResult(
   name: string,
   result: { ok: boolean; output?: unknown; error?: string },
 ) {
-  const calls = [...(streamingToolCalls.get()[messageId] ?? [])]
-  // Actualiza la última llamada con ese nombre que no tenga resultado aún
-  for (let i = calls.length - 1; i >= 0; i--) {
-    if (calls[i]!.name === name && !calls[i]!.result) {
-      calls[i] = { ...calls[i]!, result }
+  const steps = [...(streamingSteps.get()[messageId] ?? [])]
+  // Update the last tool call with that name
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i]
+    if (step!.type === 'tool' && step!.call.name === name && !step!.call.result) {
+      steps[i] = { type: 'tool', call: { ...step.call, result } }
       break
     }
   }
-  streamingToolCalls.setKey(messageId, calls)
+  streamingSteps.setKey(messageId, steps)
 }
 
 export function finalizeStream(
@@ -204,16 +253,14 @@ export function finalizeStream(
   },
 ) {
   const full         = streamingChunks.get()[messageId]    ?? ''
-  const thinking     = streamingThinking.get()[messageId]
-  const toolCalls    = streamingToolCalls.get()[messageId]
+  const processSteps = streamingSteps.get()[messageId]
   const memoryCount  = streamingMemory.get()[messageId]
   const routingTools = streamingRouting.get()[messageId]
 
   updateMessage(messageId, {
     content: full,
     status:  'done',
-    ...(thinking                          ? { thinking }              : {}),
-    ...(toolCalls?.length                 ? { toolCalls }             : {}),
+    ...(processSteps?.length              ? { processSteps }          : {}),
     ...(memoryCount !== undefined         ? { memoryCount }           : {}),
     ...(routingTools                      ? { routingTools }          : {}),
     ...(meta?.evalTokens   !== undefined  ? { evalTokens:   meta.evalTokens }   : {}),
@@ -229,8 +276,7 @@ export function finalizeStream(
     store.set(updated)
   }
   del(streamingChunks)
-  del(streamingThinking)
-  del(streamingToolCalls)
+  del(streamingSteps)
   del(streamingMemory)
   del(streamingRouting)
 }
@@ -244,12 +290,27 @@ export function toggleStep(messageId: string, stepId: string) {
   )
 }
 
+export async function submitAnswers(
+  sessionId: string,
+  answers: Record<string, string[]>,
+): Promise<boolean> {
+  try {
+    const res = await fetch(`http://localhost:3000/api/sessions/${sessionId}/answers`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ answers }),
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
 export function clearChat() {
   chatMessages.set([])
   currentSessionId.set(null)
   streamingChunks.set({})
-  streamingThinking.set({})
-  streamingToolCalls.set({})
+  streamingSteps.set({})
   streamingMemory.set({})
   streamingRouting.set({})
 }

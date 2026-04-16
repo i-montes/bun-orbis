@@ -1,7 +1,9 @@
 {
   "permissions": {
     "allow": [
-      "Bash(bun add *)"
+      "Bash(bun add *)",
+      "Bash(npx tsc *)",
+      "Bash(tsc --version)"
     ]
   }
 }

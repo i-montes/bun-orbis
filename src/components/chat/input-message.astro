@@ -130,6 +130,8 @@ import ContextBar from "@/components/chat/ContextBar";
     setSessionId,
     appendStreamChunk,
     appendThinkingChunk,
+    appendStatusStep,
+    completeLastStatusStep,
     setStreamingMemory,
     setStreamingRouting,
     appendToolCall,
@@ -138,6 +140,7 @@ import ContextBar from "@/components/chat/ContextBar";
     updateMessage,
     currentModel,
     lastPromptTokens,
+    activeQuestions,
   } from "@/stores/chatStore";
 
   const inputWrapper   = document.getElementById("input-wrapper");
@@ -272,11 +275,25 @@ import ContextBar from "@/components/chat/ContextBar";
             const event = JSON.parse(data);
 
             switch (event.type) {
+              case "status":
+                appendStatusStep(assistantMsg.id, event.label ?? "");
+                break;
+
               case "memory":
+                completeLastStatusStep(
+                  assistantMsg.id,
+                  event.count > 0 ? `${event.count} nodo${event.count !== 1 ? "s" : ""}` : "sin resultados",
+                );
                 setStreamingMemory(assistantMsg.id, event.count ?? 0);
                 break;
 
               case "routing":
+                completeLastStatusStep(
+                  assistantMsg.id,
+                  (event.tools ?? []).length > 0
+                    ? (event.tools as string[]).map((n: string) => n.replace(/_/g, " ")).join(", ")
+                    : "sin herramientas",
+                );
                 setStreamingRouting(assistantMsg.id, event.tools ?? []);
                 break;
 
@@ -300,6 +317,14 @@ import ContextBar from "@/components/chat/ContextBar";
                   ok:     event.ok,
                   output: event.output,
                   error:  event.error,
+                });
+                break;
+
+              case "questions":
+                activeQuestions.set({
+                  sessionId: newSessionId ?? currentSessionId.get() ?? "",
+                  context:   event.context,
+                  questions: event.questions ?? [],
                 });
                 break;
 
