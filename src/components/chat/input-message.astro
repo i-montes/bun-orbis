@@ -108,16 +108,21 @@ import { Button } from "@/components/ui/button";
   import {
     addMessage,
     chatMessages,
+    currentSessionId,
+    setSessionId,
     appendStreamChunk,
     appendThinkingChunk,
+    setStreamingMemory,
+    appendToolCall,
+    updateToolResult,
     finalizeStream,
     updateMessage,
   } from "@/stores/chatStore";
 
-  const inputWrapper = document.getElementById("input-wrapper");
+  const inputWrapper   = document.getElementById("input-wrapper");
   const bottomGradient = document.getElementById("bottom-gradient");
 
-  // React to chat messages to animate input position
+  // Animar posición del input según si hay mensajes
   chatMessages.subscribe((messages) => {
     if (!inputWrapper) return;
     if (messages.length === 0) {
@@ -137,8 +142,7 @@ import { Button } from "@/components/ui/button";
     }
   });
 
-  // Auto-grow textarea
-  const ta = document.getElementById("orbis-input") as HTMLTextAreaElement;
+  const ta      = document.getElementById("orbis-input") as HTMLTextAreaElement;
   const sendBtn = document.getElementById("orbis-send");
 
   async function send() {
@@ -149,52 +153,63 @@ import { Button } from "@/components/ui/button";
     ta.value = "";
     ta.style.height = "auto";
 
-    // 1. Agregar mensaje del usuario
+    // 1. Mensaje del usuario
     addMessage({ role: "user", content: text, status: "done" });
 
-    // 2. Capturar historial (incluye el mensaje recién agregado, excluye el placeholder)
+    // 2. Historial para el backend (solo se usa el último mensaje, pero se envía completo)
     const messages = chatMessages.get().map((m) => ({
-      role: m.role,
+      role:    m.role,
       content: m.content,
     }));
 
-    // 3. Crear burbuja del asistente en modo streaming
+    // 3. Burbuja del asistente en modo streaming
     const assistantMsg = addMessage({
-      role: "orchestrator",
+      role:    "orchestrator",
       content: "",
-      status: "streaming",
+      status:  "streaming",
     });
 
     try {
+      const sessionId = currentSessionId.get();
+
       const response = await fetch("/api/chat", {
-        method: "POST",
+        method:  "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages, stream: true, think: true }),
+        body: JSON.stringify({
+          messages,
+          think: true,
+          ...(sessionId ? { sessionId } : {}),
+        }),
       });
 
       if (!response.ok) {
-        const err = await response
-          .json()
-          .catch(() => ({ error: `HTTP ${response.status}` }));
+        const err = await response.json().catch(() => ({ error: `HTTP ${response.status}` }));
         throw new Error(err.error ?? "Request failed");
       }
 
+      // Guardar sessionId de la respuesta para el próximo turno
+      const newSessionId = response.headers.get("X-Session-Id");
+      if (newSessionId) setSessionId(newSessionId);
+
       if (!response.body) throw new Error("No response body");
 
-      const reader = response.body.getReader();
+      const reader  = response.body.getReader();
       const decoder = new TextDecoder();
-      let buffer = "";
+      let buffer    = "";
       let finalized = false;
-      let doneTokens: { evalTokens?: number; promptTokens?: number } = {};
+      let doneMeta: {
+        evalTokens?: number; promptTokens?: number;
+        durationMs?: number; model?: string;
+      } = {};
 
-      // 4. Leer y parsear el stream SSE
+      // 4. Parsear stream SSE
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
 
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split("\n");
-        buffer = lines.pop() ?? ""; // retener línea incompleta
+        buffer = lines.pop() ?? "";
 
         for (const line of lines) {
           if (!line.startsWith("data: ")) continue;
@@ -202,7 +217,7 @@ import { Button } from "@/components/ui/button";
 
           if (data === "[DONE]") {
             if (!finalized) {
-              finalizeStream(assistantMsg.id, doneTokens);
+              finalizeStream(assistantMsg.id, doneMeta);
               finalized = true;
             }
             return;
@@ -210,38 +225,66 @@ import { Button } from "@/components/ui/button";
 
           try {
             const event = JSON.parse(data);
-            if (event.type === "content") {
-              appendStreamChunk(assistantMsg.id, event.delta ?? "");
-            } else if (event.type === "thinking") {
-              appendThinkingChunk(assistantMsg.id, event.delta ?? "");
-            } else if (event.type === "done" && !finalized) {
-              doneTokens = {
-                evalTokens: event.evalTokens,
-                promptTokens: event.promptTokens,
-              };
-              finalizeStream(assistantMsg.id, doneTokens);
-              finalized = true;
-            } else if (event.type === "error") {
-              updateMessage(assistantMsg.id, {
-                status: "error",
-                content: event.message ?? "Error del servidor",
-              });
-              return;
+
+            switch (event.type) {
+              case "memory":
+                setStreamingMemory(assistantMsg.id, event.count ?? 0);
+                break;
+
+              case "thinking":
+                appendThinkingChunk(assistantMsg.id, event.delta ?? "");
+                break;
+
+              case "content":
+                appendStreamChunk(assistantMsg.id, event.delta ?? "");
+                break;
+
+              case "tool_call":
+                appendToolCall(assistantMsg.id, {
+                  name:  event.name,
+                  input: event.input ?? {},
+                });
+                break;
+
+              case "tool_result":
+                updateToolResult(assistantMsg.id, event.name, {
+                  ok:     event.ok,
+                  output: event.output,
+                  error:  event.error,
+                });
+                break;
+
+              case "done":
+                if (!finalized) {
+                  doneMeta = {
+                    evalTokens:   event.evalTokens,
+                    promptTokens: event.promptTokens,
+                    durationMs:   event.durationMs,
+                    model:        event.model,
+                  };
+                  finalizeStream(assistantMsg.id, doneMeta);
+                  finalized = true;
+                }
+                break;
+
+              case "error":
+                updateMessage(assistantMsg.id, {
+                  status:  "error",
+                  content: event.message ?? "Error del servidor",
+                });
+                return;
             }
           } catch {
-            // JSON inválido, ignorar línea
+            // JSON inválido — ignorar línea
           }
         }
       }
 
-      if (!finalized) {
-        finalizeStream(assistantMsg.id, doneTokens);
-      }
+      if (!finalized) finalizeStream(assistantMsg.id, doneMeta);
     } catch (err) {
       updateMessage(assistantMsg.id, {
-        status: "error",
-        content:
-          err instanceof Error ? err.message : "Error de conexión con Orbis",
+        status:  "error",
+        content: err instanceof Error ? err.message : "Error de conexión con Orbis",
       });
     }
   }
@@ -251,7 +294,6 @@ import { Button } from "@/components/ui/button";
       ta.style.height = "auto";
       ta.style.height = ta.scrollHeight + "px";
     });
-    // Submit on Enter (Shift+Enter = newline)
     ta.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();

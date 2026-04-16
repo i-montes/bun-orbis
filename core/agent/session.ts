@@ -1,0 +1,227 @@
+import { ollamaChatStream, type OllamaMessage, type OllamaToolCall } from '../providers/ollama/provider'
+import { toolRegistry, memor } from '../tools/index'
+import { routerAgent } from './router'
+import soulPrompt from '../prompts/soul'
+import { createLogger } from '@orbis/shared'
+import type { AgentEvent, AgentSessionConfig } from './types'
+
+const logger = createLogger('agent:session')
+
+const DEFAULT_MAX_ITER    = 1000
+const DEFAULT_INACTIVITY  = 30 * 60 * 1000  // 30 minutos
+
+// ── AgentSession ──────────────────────────────────────────────────────────────
+
+/**
+ * Sesión de agente persistente por conversación.
+ *
+ * - Mantiene el historial completo (mensajes usuario + asistente + tool results).
+ * - Procesa mensajes en serie: si llega uno mientras se está procesando otro,
+ *   espera a que termine (cadena de promesas).
+ * - Ejecuta un loop ReAct: pensar → (tool_call → tool_result)* → respuesta final.
+ * - Emite todos los pasos via ReadableStream SSE.
+ */
+export class AgentSession {
+  readonly id: string
+  private history: OllamaMessage[] = []
+  private lastActivity: number = Date.now()
+  private chain: Promise<void> = Promise.resolve()
+
+  constructor(id: string) {
+    this.id = id
+    logger.info(`Nueva sesión: ${id}`)
+  }
+
+  get lastActiveAt(): number {
+    return this.lastActivity
+  }
+
+  /**
+   * Encola un mensaje de usuario y devuelve el ReadableStream SSE para este turno.
+   * El stream se abre inmediatamente; los datos llegan conforme el agente procesa.
+   */
+  send(userMessage: string, config: AgentSessionConfig = {}): ReadableStream<Uint8Array> {
+    const encoder = new TextEncoder()
+    let controller: ReadableStreamDefaultController<Uint8Array>
+
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) { controller = c },
+    })
+
+    // Encadenar este turno después del anterior para procesar en serie
+    this.chain = this.chain.then(() =>
+      this.reactLoop(userMessage, config, encoder, controller!)
+    )
+
+    return stream
+  }
+
+  // ── Loop ReAct ──────────────────────────────────────────────────────────────
+
+  private async reactLoop(
+    userMessage: string,
+    config: AgentSessionConfig,
+    encoder: TextEncoder,
+    controller: ReadableStreamDefaultController<Uint8Array>,
+  ): Promise<void> {
+    this.lastActivity = Date.now()
+    const maxIter = config.maxIterations ?? DEFAULT_MAX_ITER
+
+    const emit = (event: AgentEvent) => {
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
+    }
+
+    try {
+      // 1. Pre-búsqueda de memoria con el mensaje del usuario
+      const memResults = await memor.search(userMessage, { topK: 5, expandGraph: true }).catch(() => [])
+      emit({ type: 'memory', count: memResults.length })
+
+      // 2. Construir system message con contexto de memoria inyectado
+      const systemContent =
+        memResults.length > 0
+          ? `${soulPrompt}\n\n# CONTEXTO DE MEMORIA\n${memResults.map((r: { memory: { content: any } }) => `- ${r.memory.content}`).join('\n')}`
+          : soulPrompt
+
+      // 3. Armar mensajes para este turno: system + historial + mensaje nuevo
+      const messages: OllamaMessage[] = [
+        { role: 'system', content: systemContent },
+        ...this.history,
+        { role: 'user', content: userMessage },
+      ]
+
+      // 3.5. Enrutar herramientas
+      const toolsToUse = await routerAgent.route(userMessage, config.model)
+      
+      // Siempre añadiremos "inspect_tool" si no está ya
+      const inspectDef = toolRegistry.getToolsByNames(['inspect_tool'])[0]
+      if (inspectDef && !toolsToUse.find(t => t.function.name === 'inspect_tool')) {
+        toolsToUse.push(inspectDef)
+      }
+
+      // 4. Loop ReAct
+      let iterations = 0
+
+      while (iterations++ < maxIter) {
+        let { toolCalls, content, model, durationMs, evalTokens, promptTokens } =
+          await this.streamIteration(messages, toolsToUse, config, emit)
+
+        if (!toolCalls || toolCalls.length === 0) {
+          if (!content.trim()) {
+            if (iterations === 1) {
+              // Si es la primera iteración, el modelo no hizo nada (probablemente no soporte tools)
+              logger.warn(`Sesión ${this.id}: el modelo no generó contenido ni tool_calls. `)
+              emit({
+                type: 'error',
+                message: 'El modelo no generó respuesta. Si intentabas usar una herramienta, ' +
+                  'el modelo activo puede no soportar function calling.',
+              })
+              break
+            } else {
+               // Si es > 1, el modelo ejecutó herramientas en la iteración anterior y 
+               // ahora no quiso decir nada extra. Solo cerramos gracefully.
+               content = "He completado la tarea en base a mis herramientas pero no generé texto adicional."
+            }
+          }
+          // Respuesta final — guardar en historial y cerrar
+          emit({ type: 'done', model, durationMs, evalTokens, promptTokens })
+          this.history.push({ role: 'user',      content: userMessage })
+          this.history.push({ role: 'assistant', content })
+          break
+        }
+
+        // Hay tool calls — registrar la llamada del asistente en el hilo
+        messages.push({ role: 'assistant', content, tool_calls: toolCalls })
+
+        for (const call of toolCalls || []) {
+          const name  = call.function.name
+          const input = call.function.arguments
+
+          emit({ type: 'tool_call', name, input })
+
+          const result = await toolRegistry.execute(name, input)
+
+          emit({ type: 'tool_result', name, ok: result.ok, output: result.output, error: result.error })
+
+          // Añadir resultado al hilo para que el modelo lo vea en la siguiente iteración
+          messages.push({
+            role:    'tool',
+            content: result.ok
+              ? JSON.stringify(result.output)
+              : `Error: ${result.error}\n\n[INSTRUCCIÓN INTERNA]: El uso de la herramienta falló. Analiza el error, corrige los argumentos basándote en el esquema de la herramienta y vuelve a invocarla. No te rindas ni informes al usuario del fallo hasta haberlo intentado al menos 3 veces.`,
+          })
+        }
+
+        if (iterations === maxIter) {
+          emit({ type: 'error', message: `Límite de ${maxIter} iteraciones alcanzado.` })
+        }
+      }
+    } catch (err: any) {
+      logger.error(`Error en sesión ${this.id}: ${err.message}`)
+      emit({ type: 'error', message: err.message ?? 'Error desconocido en el agente.' })
+    } finally {
+      controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+      controller.close()
+      this.lastActivity = Date.now()
+    }
+  }
+
+  // ── Una iteración del stream ─────────────────────────────────────────────────
+
+  private async streamIteration(
+    messages: OllamaMessage[],
+    tools: import('../providers/ollama/provider').OllamaTool[],
+    config: AgentSessionConfig,
+    emit: (event: AgentEvent) => void,
+  ): Promise<{
+    toolCalls?: OllamaToolCall[]
+    content: string
+    model: string
+    durationMs?: number
+    evalTokens?: number
+    promptTokens?: number
+  }> {
+    let content     = ''
+    let model       = ''
+    let durationMs: number | undefined
+    let evalTokens: number | undefined
+    let promptTokens: number | undefined
+    let toolCalls: OllamaToolCall[] | undefined
+
+    for await (const chunk of ollamaChatStream({
+      messages,
+      tools,
+      think:  config.think ?? true,
+      model:  config.model,
+    })) {
+      if (chunk.message.thinking) {
+        emit({ type: 'thinking', delta: chunk.message.thinking })
+      }
+      if (chunk.message.content) {
+        content += chunk.message.content
+        emit({ type: 'content', delta: chunk.message.content })
+      }
+      if (chunk.message?.tool_calls) {
+        console.log(chunk.message?.tool_calls)
+        toolCalls = chunk.message.tool_calls
+      }
+      if (chunk.done) {
+        model        = chunk.model
+        evalTokens   = chunk.eval_count
+        promptTokens = chunk.prompt_eval_count
+        if (chunk.total_duration) {
+          durationMs = Math.round(chunk.total_duration / 1_000_000)
+        }
+      }
+    }
+
+    return { toolCalls, content, model, durationMs, evalTokens, promptTokens }
+  }
+
+  /** Limpia el historial de la sesión sin destruirla. */
+  reset(): void {
+    this.history = []
+    logger.info(`Sesión ${this.id} reseteada.`)
+  }
+}
+
+export { DEFAULT_INACTIVITY }

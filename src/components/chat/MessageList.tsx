@@ -1,27 +1,34 @@
 import { useEffect, useRef } from "react";
 import { useStore } from "@nanostores/react";
-import { chatMessages, streamingChunks, streamingThinking } from "@/stores/chatStore";
+import {
+  chatMessages,
+  streamingChunks,
+  streamingThinking,
+  streamingToolCalls,
+  streamingMemory,
+} from "@/stores/chatStore";
 import MessageBubble from "./message";
 
 export default function MessageList() {
-  const messages = useStore(chatMessages);
-  const chunks = useStore(streamingChunks);
-  const thinkingChunks = useStore(streamingThinking);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const messages     = useStore(chatMessages);
+  const chunks       = useStore(streamingChunks);
+  const thinkChunks  = useStore(streamingThinking);
+  const toolCallsMap = useStore(streamingToolCalls);
+  const memoryMap    = useStore(streamingMemory);
+  const bottomRef    = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, chunks]);
+  }, [messages, chunks, toolCallsMap]);
 
   return (
     <div className="w-full max-w-3xl max-h-screen overflow-y-auto hide-scrollbar flex flex-col space-y-16 py-32 z-10">
-      {/* Orbis Ready Empty State Overlay */}
+      {/* Empty state */}
       <div
-        className={`fixed top-[40vh]  left-1/2 -translate-x-1/2 flex flex-col items-center justify-center space-y-4 transition-all duration-700 ease-[cubic-bezier(0.23,1,0.32,1)] pointer-events-none z-0
-          ${
-            messages.length === 0
-              ? "opacity-50 blur-none scale-100"
-              : "opacity-0 blur-xs scale-[0.95] -translate-y-[120px]"
+        className={`fixed top-[40vh] left-1/2 -translate-x-1/2 flex flex-col items-center justify-center space-y-4 transition-all duration-700 ease-[cubic-bezier(0.23,1,0.32,1)] pointer-events-none z-0
+          ${messages.length === 0
+            ? "opacity-50 blur-none scale-100"
+            : "opacity-0 blur-xs scale-[0.95] -translate-y-[120px]"
           }`}
       >
         <span className="material-symbols-outlined text-4xl text-[#00F5D4]">
@@ -33,18 +40,24 @@ export default function MessageList() {
       </div>
 
       {messages.map((msg) => {
-        let content = msg.content;
-        if (msg.status === "streaming" && chunks[msg.id]) {
-          content += chunks[msg.id];
-        }
+        const isStreaming = msg.status === "streaming";
 
-        // Razonamiento: en streaming se acumula en thinkingChunks; finalizado queda en msg.thinking
-        const thinking =
-          msg.status === "streaming"
-            ? thinkingChunks[msg.id]
-            : msg.thinking;
+        const content = isStreaming
+          ? msg.content + (chunks[msg.id] ?? "")
+          : msg.content;
 
-        // Mapeamos los roles del store a los que soporta el componente UI
+        const thinking = isStreaming
+          ? thinkChunks[msg.id]
+          : msg.thinking;
+
+        const toolCalls = isStreaming
+          ? toolCallsMap[msg.id]
+          : msg.toolCalls;
+
+        const memoryCount = isStreaming
+          ? memoryMap[msg.id]
+          : msg.memoryCount;
+
         const role = msg.role === "user" ? "user" : "assistant";
 
         return (
@@ -53,7 +66,11 @@ export default function MessageList() {
             role={role}
             content={content}
             thinking={thinking}
-            isStreaming={msg.status === "streaming"}
+            toolCalls={toolCalls}
+            memoryCount={memoryCount}
+            durationMs={msg.durationMs}
+            model={msg.model}
+            isStreaming={isStreaming}
             evalTokens={msg.evalTokens}
             promptTokens={msg.promptTokens}
           />

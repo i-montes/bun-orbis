@@ -1,0 +1,14 @@
+{
+  "name": "@orbis/memor",
+  "module": "src/index.ts",
+  "scripts": {
+    "build": "bun x tsc",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^3.8.1",
+    "@orbis/shared": "workspace:*",
+    "sqlite-vec": "^0.1.7"
+  },
+  "type": "module"
+}

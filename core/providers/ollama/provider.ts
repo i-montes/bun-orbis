@@ -1,11 +1,42 @@
 const OLLAMA_BASE_URL = process.env.OLLAMA_URL ?? 'http://localhost:11434'
 const DEFAULT_MODEL   = process.env.OLLAMA_MODEL ?? 'gemma4:e4b'
 
-// ── Tipos de Ollama ────────────────────────────────────────────────────────────
+// ── Tipos de herramientas (tool use) ──────────────────────────────────────────
+
+export interface OllamaToolFunction {
+  name: string
+  description: string
+  parameters: {
+    type: 'object'
+    properties: Record<string, {
+      type: string
+      description?: string
+      enum?: string[]
+      properties?: Record<string, any>
+      required?: string[]
+    }>
+    required?: string[]
+  }
+}
+
+export interface OllamaTool {
+  type: 'function'
+  function: OllamaToolFunction
+}
+
+export interface OllamaToolCall {
+  function: {
+    name: string
+    arguments: Record<string, unknown>
+  }
+}
+
+// ── Tipos de mensajes ──────────────────────────────────────────────────────────
 
 export interface OllamaMessage {
-  role: 'user' | 'assistant' | 'system'
+  role: 'user' | 'assistant' | 'system' | 'tool'
   content: string
+  tool_calls?: OllamaToolCall[]
 }
 
 export interface OllamaRequestOptions {
@@ -14,7 +45,8 @@ export interface OllamaRequestOptions {
   think?: boolean
   stream?: boolean
   temperature?: number
-  system?: string
+  tools?: OllamaTool[]
+  format?: 'json' | Record<string, unknown>
 }
 
 /** Respuesta cuando stream: false */
@@ -23,7 +55,8 @@ export interface OllamaResponse {
   message: {
     role: 'assistant'
     content: string
-    thinking?: string   // presente cuando think: true
+    thinking?: string
+    tool_calls?: OllamaToolCall[]
   }
   done: boolean
   done_reason?: string
@@ -38,17 +71,18 @@ export interface OllamaStreamChunk {
     role: 'assistant'
     content: string
     thinking?: string
+    tool_calls?: OllamaToolCall[]
   }
   done: boolean
-  eval_count?: number          // tokens generados (solo en el chunk final)
-  prompt_eval_count?: number   // tokens del prompt (solo en el chunk final)
+  total_duration?: number
+  eval_count?: number
+  prompt_eval_count?: number
 }
 
 // ── Funciones del provider ─────────────────────────────────────────────────────
 
 /**
  * Llama a Ollama sin streaming. Devuelve la respuesta completa.
- * Incluye el bloque <think> separado si el modelo lo soporta.
  */
 export async function ollamaChat(
   options: OllamaRequestOptions
@@ -58,6 +92,8 @@ export async function ollamaChat(
     messages: options.messages,
     think:    options.think ?? false,
     stream:   false,
+    ...(options.format ? { format: options.format } : {}),
+    ...(options.tools?.length ? { tools: options.tools } : {}),
     ...(options.temperature !== undefined && {
       options: { temperature: options.temperature },
     }),
@@ -79,7 +115,7 @@ export async function ollamaChat(
 
 /**
  * Llama a Ollama con streaming. Devuelve un AsyncGenerator que emite chunks.
- * Cada chunk puede traer content (respuesta) o thinking (razonamiento).
+ * El chunk final (done: true) puede contener tool_calls si el modelo invoca herramientas.
  */
 export async function* ollamaChatStream(
   options: OllamaRequestOptions
@@ -89,6 +125,8 @@ export async function* ollamaChatStream(
     messages: options.messages,
     think:    options.think ?? false,
     stream:   true,
+    ...(options.format ? { format: options.format } : {}),
+    ...(options.tools?.length ? { tools: options.tools } : {}),
     ...(options.temperature !== undefined && {
       options: { temperature: options.temperature },
     }),
@@ -117,9 +155,8 @@ export async function* ollamaChatStream(
 
     buffer += decoder.decode(value, { stream: true })
 
-    // Ollama separa cada JSON con newline
     const lines = buffer.split('\n')
-    buffer = lines.pop() ?? ''   // la última línea puede estar incompleta
+    buffer = lines.pop() ?? ''
 
     for (const line of lines) {
       const trimmed = line.trim()
@@ -141,7 +178,7 @@ export async function checkOllamaHealth(model = DEFAULT_MODEL): Promise<boolean>
     const res = await fetch(`${OLLAMA_BASE_URL}/api/tags`)
     if (!res.ok) return false
     const data = await res.json() as { models: Array<{ name: string }> }
-    return data.models.some(m => m.name === model || m.name.startsWith(model.split(':')[0]))
+    return data.models.some(m => m.name === model || m.name.startsWith(model.split(':')[0]!))
   } catch {
     return false
   }
