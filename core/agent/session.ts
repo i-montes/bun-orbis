@@ -334,6 +334,31 @@ export class AgentSession {
               ? JSON.stringify(result.output)
               : `Error: ${result.error}\n\n[INSTRUCCIÓN INTERNA]: El uso de la herramienta falló. Analiza el error, corrige los argumentos basándote en el esquema de la herramienta y vuelve a invocarla. No te rindas ni informes al usuario del fallo hasta haberlo intentado al menos 3 veces.`,
           })
+
+          // ── Re-enrutamiento dinámico tras planificación ────────────────
+          if (name === 'enter_plan_mode' && result.ok) {
+            emit({ type: 'status', phase: 'routing', label: 'Reevaluando herramientas para el plan' })
+
+            // Re-evaluar herramientas pasando el contexto del plan (tarea + pasos)
+            const planContext = `Tarea planificada: ${input.task}\nPasos: ${Array.isArray(input.steps) ? input.steps.join('; ') : ''}`
+            const newTools = await routerAgent.route(planContext, config.model)
+
+            const addedTools: string[] = []
+            for (const t of newTools) {
+              if (!toolsToUse.find(existing => existing.function.name === t.function.name)) {
+                toolsToUse.push(t)
+                addedTools.push(t.function.name)
+              }
+            }
+
+            if (addedTools.length > 0) {
+              emit({ type: 'routing', tools: toolsToUse.map(t => t.function.name) })
+              messages.push({
+                role: 'system',
+                content: `[SISTEMA]: Se han desbloqueado nuevas herramientas basadas en tu plan: ${addedTools.join(', ')}. Tienes el contexto necesario, procede ejecutándolas de forma autónoma hasta finalizar tu flujo. NO pidas al usuario que ejecute los pasos por ti, hazlo tú mismo usando estas herramientas.`
+              })
+            }
+          }
         }
 
         if (iterations === maxIter) {
